@@ -1,21 +1,16 @@
 package com.exame.ordem.legislacao.internal;
 
+import com.exame.ordem.legislacao.config.LegislacaoIngestaoProperties;
 import com.exame.ordem.legislacao.service.FonteLegislativa;
-import okhttp3.MediaType;
-import okhttp3.OkHttpClient;
-import okhttp3.Request;
-import okhttp3.Response;
-import okhttp3.ResponseBody;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
-import java.io.ByteArrayOutputStream;
-import java.io.EOFException;
 import java.io.IOException;
-import java.io.InputStream;
-import java.net.ProtocolException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
@@ -31,6 +26,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @Component
 class FonteLegislativaClient implements FonteLegislativa {
@@ -39,21 +36,30 @@ class FonteLegislativaClient implements FonteLegislativa {
     private static final String USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
+    private static final Pattern CHARSET = Pattern.compile("charset=\"?([\\w-]+)", Pattern.CASE_INSENSITIVE);
+
     private final Path cacheDir;
-    private final OkHttpClient okHttpClient;
+    private final HttpClient httpClient;
+    private final Duration requestTimeout;
+    private final long intervaloMs;
+    private final List<Duration> backoff;
+    private final Duration retryAfterMaximo;
     private final Map<String, List<String>> urlsAlternativasPorChave = new ConcurrentHashMap<>();
 
-    FonteLegislativaClient(
-            @Value("${app.legislacao.cache-dir:data/cache-legislacao}") String cacheDirPath
-    ) {
-        this.cacheDir = Path.of(cacheDirPath);
-        this.okHttpClient = new OkHttpClient.Builder()
-                .connectTimeout(Duration.ofSeconds(15))
-                .readTimeout(Duration.ofSeconds(30))
-                .writeTimeout(Duration.ofSeconds(15))
-                .followRedirects(true)
-                .followSslRedirects(true)
-                .retryOnConnectionFailure(true)
+    /** Serializa as chamadas de rede (concorrência 1) e guarda o instante da última, para o intervalo mínimo. */
+    private final Object ritmo = new Object();
+    private long ultimaChamadaNanos = 0L;
+    private boolean houveChamada = false;
+
+    FonteLegislativaClient(LegislacaoIngestaoProperties props) {
+        this.cacheDir = props.diretorioCache();
+        this.requestTimeout = props.requestTimeout();
+        this.intervaloMs = props.intervaloRequisicoes().toMillis();
+        this.backoff = props.backoff();
+        this.retryAfterMaximo = props.retryAfterMaximo();
+        this.httpClient = HttpClient.newBuilder()
+                .connectTimeout(props.connectTimeout())
+                .followRedirects(HttpClient.Redirect.ALWAYS)
                 .build();
     }
 
@@ -128,7 +134,8 @@ class FonteLegislativaClient implements FonteLegislativa {
             return false;
         }
         if (chaveCache != null && (chaveCache.startsWith("SENADO_LISTA_") || chaveCache.startsWith("SENADO_DETALHE_"))) {
-            return true;
+            String ini = conteudo.stripLeading();
+            return ini.startsWith("{") || ini.startsWith("[");
         }
         String lower = conteudo.toLowerCase(Locale.ROOT);
         if (lower.contains("<app-root") && !lower.contains("art.")) {
@@ -137,69 +144,127 @@ class FonteLegislativaClient implements FonteLegislativa {
         return conteudo.length() >= 200 && (lower.contains("art.") || lower.contains("ementa") || lower.contains("<html") || lower.contains("<p"));
     }
 
+    /** HTTP que não foi 2xx; guarda o status e o Retry-After (em segundos) quando a fonte informou. */
+    private static final class HttpStatusException extends IOException {
+        private final int status;
+        private final Long retryAfterSegundos;
+
+        HttpStatusException(int status, Long retryAfterSegundos) {
+            super("HTTP " + status);
+            this.status = status;
+            this.retryAfterSegundos = retryAfterSegundos;
+        }
+
+        /** 4xx (exceto 408 e 429) não melhora com nova tentativa. */
+        boolean definitivo() {
+            return status >= 400 && status < 500 && status != 408 && status != 429;
+        }
+    }
+
+    /**
+     * Tenta baixar com pausa entre chamadas e backoff (5s, 15s, 30s por padrão) em 429/5xx/falha de rede,
+     * respeitando Retry-After. Devolve null quando esgota as tentativas ou a fonte não existe (4xx).
+     */
     private String baixarComRetries(String url) {
-        for (int tentativa = 1; tentativa <= 3; tentativa++) {
+        for (int tentativa = 0; tentativa <= backoff.size(); tentativa++) {
+            Duration espera;
             try {
-                return baixarViaOkHttp(url);
-            } catch (Exception e) {
-                log.warn("Falha HTTP em {} (tentativa {}/3): {}", url, tentativa, e.getMessage());
-                if (tentativa < 3) {
-                    try {
-                        Thread.sleep(1000L * tentativa);
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
-                        return null;
-                    }
+                aguardarRitmo();
+                return baixarViaHttp(url);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return null;
+            } catch (HttpStatusException e) {
+                if (e.definitivo()) {
+                    log.info("Fonte indisponível em {} ({}); sem novas tentativas.", url, e.getMessage());
+                    return null;
                 }
+                espera = e.retryAfterSegundos != null
+                        ? min(Duration.ofSeconds(e.retryAfterSegundos), retryAfterMaximo)
+                        : null;
+                log.warn("{} em {} (tentativa {}/{})", e.getMessage(), url, tentativa + 1, backoff.size() + 1);
+            } catch (IllegalArgumentException e) {
+                log.warn("URL inválida '{}': {}", url, e.getMessage());
+                return null;
+            } catch (IOException e) {
+                espera = null;
+                log.warn("Falha de rede em {} (tentativa {}/{}): {}", url, tentativa + 1, backoff.size() + 1, e.getMessage());
+            }
+
+            if (tentativa == backoff.size()) {
+                return null;
+            }
+            Duration pausa = espera != null ? espera : backoff.get(tentativa);
+            try {
+                Thread.sleep(pausa.toMillis());
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return null;
             }
         }
         return null;
     }
 
-    private String baixarViaOkHttp(String url) throws IOException {
-        Request request = new Request.Builder()
-                .url(url)
-                .header("User-Agent", USER_AGENT)
-                .header("Accept", "text/html,application/xhtml+xml,application/xml,application/json;q=0.9,*/*;q=0.8")
-                .header("Accept-Language", "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7")
-                .get()
-                .build();
+    private static Duration min(Duration a, Duration b) {
+        return a.compareTo(b) <= 0 ? a : b;
+    }
 
-        try (Response response = okHttpClient.newCall(request).execute()) {
-            if (!response.isSuccessful()) {
-                throw new IOException("HTTP " + response.code() + " (" + response.message() + ")");
+    /** Garante o intervalo mínimo desde a última chamada de rede. O lock também limita a 1 chamada por vez. */
+    private void aguardarRitmo() throws InterruptedException {
+        synchronized (ritmo) {
+            if (intervaloMs > 0 && houveChamada) {
+                long decorridoMs = (System.nanoTime() - ultimaChamadaNanos) / 1_000_000L;
+                long falta = intervaloMs - decorridoMs;
+                if (falta > 0) {
+                    Thread.sleep(falta);
+                }
             }
-            ResponseBody body = response.body();
-            if (body == null) {
-                return "";
-            }
-            MediaType mediaType = body.contentType();
-            Charset charset = mediaType != null ? mediaType.charset() : null;
-            byte[] bytes = lerBytesResiliente(body.byteStream(), charset);
-            if (bytes.length == 0) {
-                throw new IOException("Corpo vazio (0 bytes)");
-            }
-            return decodificarBytes(bytes, charset);
+            houveChamada = true;
+            ultimaChamadaNanos = System.nanoTime();
         }
     }
 
-    private byte[] lerBytesResiliente(InputStream in, Charset charset) throws IOException {
-        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-        byte[] chunk = new byte[8192];
+    private String baixarViaHttp(String url) throws IOException, InterruptedException {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                .timeout(requestTimeout)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml,application/json;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7")
+                .GET()
+                .build();
+
+        HttpResponse<byte[]> response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
+        synchronized (ritmo) {
+            ultimaChamadaNanos = System.nanoTime(); // o intervalo conta a partir do FIM da resposta
+        }
+        if (response.statusCode() / 100 != 2) {
+            Long retryAfter = response.headers().firstValue("Retry-After").map(v -> {
+                try {
+                    return Long.valueOf(Math.max(0L, Long.parseLong(v.trim())));
+                } catch (NumberFormatException e) {
+                    return null; // data HTTP: ignora e usa o backoff
+                }
+            }).orElse(null);
+            throw new HttpStatusException(response.statusCode(), retryAfter);
+        }
+        byte[] bytes = response.body();
+        if (bytes == null || bytes.length == 0) {
+            throw new IOException("Corpo vazio (0 bytes)");
+        }
+        Charset charset = response.headers().firstValue("Content-Type")
+                .map(FonteLegislativaClient::charsetDe).orElse(null);
+        return decodificarBytes(bytes, charset);
+    }
+
+    private static Charset charsetDe(String contentType) {
+        Matcher m = CHARSET.matcher(contentType);
+        if (!m.find()) {
+            return null;
+        }
         try {
-            int lidos;
-            while ((lidos = in.read(chunk)) != -1) {
-                buffer.write(chunk, 0, lidos);
-            }
-            return buffer.toByteArray();
-        } catch (EOFException | ProtocolException e) {
-            byte[] parciais = buffer.toByteArray();
-            String parcialTexto = decodificarBytes(parciais, charset).toLowerCase(Locale.ROOT);
-            if (parcialTexto.contains("</html>") || parcialTexto.contains("</body>")) {
-                log.warn("Conexão encerrada antes do terminador chunked, mas o HTML completo já foi recebido ({} bytes).", parciais.length);
-                return parciais;
-            }
-            throw e;
+            return Charset.forName(m.group(1).trim());
+        } catch (RuntimeException e) {
+            return null;
         }
     }
 

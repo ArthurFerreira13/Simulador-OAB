@@ -106,14 +106,17 @@ class SenadoDadosAbertosClient implements SenadoLegislacaoGateway {
     }
 
     private List<ItemIngestaoLegislacao> fallbackLocalSeDisponivel(FiltroSenadoLegislacao filtro, String urlConsulta) {
-        if (filtro.arquivoFallbackLocal() == null || !Files.exists(filtro.arquivoFallbackLocal())) {
-            return List.of();
-        }
-        log.info("Acionando fallback local {} para filtro {} {}/{}",
-                filtro.arquivoFallbackLocal(), filtro.siglaTipoSenado(), filtro.numero(), filtro.ano());
-
         String especieV25 = especieOuOutra(filtro.siglaTipoSenado());
         String numeroNorm = normalizarNumero(filtro.numero());
+        var oficial = FontesTextoOficiais.para(especieV25, numeroNorm, filtro.ano());
+        boolean temLocal = filtro.arquivoFallbackLocal() != null && Files.exists(filtro.arquivoFallbackLocal());
+        if (!temLocal && oficial.isEmpty()) {
+            return List.of();
+        }
+        log.info("Senado sem resultado; usando {} para filtro {} {}/{}",
+                temLocal ? "fallback local " + filtro.arquivoFallbackLocal() : "fonte oficial " + oficial.get().url(),
+                filtro.siglaTipoSenado(), filtro.numero(), filtro.ano());
+
         String nomeCurto = primeiroNaoVazio(
                 filtro.nomeCurtoOverride(),
                 (filtro.siglaTipoSenado() != null ? filtro.siglaTipoSenado() + " " : "")
@@ -140,14 +143,15 @@ class SenadoDadosAbertosClient implements SenadoLegislacaoGateway {
             aliases.add(nomeCurto);
         }
 
+        boolean usaOficial = !temLocal;
         return List.of(new ItemIngestaoLegislacao(
-                "LOCAL_" + especieV25 + "_" + (numeroNorm != null ? numeroNorm : "SN") + "_" + (filtro.ano() != null ? filtro.ano() : "0000"),
-                null,
+                (usaOficial ? "OFICIAL_" : "LOCAL_") + especieV25 + "_" + (numeroNorm != null ? numeroNorm : "SN") + "_" + (filtro.ano() != null ? filtro.ano() : "0000"),
+                usaOficial ? oficial.get().url() : null,
                 filtro.arquivoFallbackLocal(),
-                "FALLBACK_LOCAL",
-                urlConsulta,
-                "TEXTO",
-                false,
+                usaOficial ? "PLANALTO" : "FALLBACK_LOCAL",
+                usaOficial ? oficial.get().url() : urlConsulta,
+                usaOficial ? "HTML" : "TEXTO",
+                usaOficial && oficial.get().consolidado(),
                 filtro.indexarNoTutor(),
                 filtro.forcarReprocessamento(),
                 false,
@@ -212,10 +216,15 @@ class SenadoDadosAbertosClient implements SenadoLegislacaoGateway {
                 buscarCampoRecursivo(detalheRoot, Set.of("datapublicacao", "publicacao"), v -> v.length() >= 10)
         );
 
-        List<String> urlsCandidatas = resolverUrlsCandidatas(node, detalheRoot, codigo);
+        List<String> urlsCandidatas = new ArrayList<>();
+        var oficial = FontesTextoOficiais.para(especieV25, numeroNormalizado, ano);
+        oficial.ifPresent(f -> urlsCandidatas.add(f.url()));
+        resolverUrlsCandidatas(node, detalheRoot, codigo,
+                FontesTextoOficiais.genericas(especieV25, numeroNormalizado, ano)).stream()
+                .filter(u -> !urlsCandidatas.contains(u)).forEach(urlsCandidatas::add);
         String urlTexto = urlsCandidatas.isEmpty() ? null : urlsCandidatas.get(0);
-        boolean consolidado = urlsCandidatas.stream()
-                .anyMatch(u -> u.toLowerCase(Locale.ROOT).contains("compila"));
+        boolean consolidado = oficial.map(FontesTextoOficiais.Fonte::consolidado).orElse(false)
+                || urlsCandidatas.stream().anyMatch(u -> u.toLowerCase(Locale.ROOT).contains("compila"));
 
         String chaveCache = "SENADO_" + especieV25 + "_"
                 + (numeroNormalizado != null ? numeroNormalizado : "SN") + "_"
@@ -276,7 +285,8 @@ class SenadoDadosAbertosClient implements SenadoLegislacaoGateway {
         }
     }
 
-    private List<String> resolverUrlsCandidatas(JsonNode node, JsonNode detalheRoot, String codigo) {
+    private List<String> resolverUrlsCandidatas(JsonNode node, JsonNode detalheRoot, String codigo,
+                                                List<String> genericas) {
         Set<String> urls = new LinkedHashSet<>();
 
         String diretaNoLista = textoDe(node, "urlTexto", "linkTexto", "urlPublicacao", "url");
@@ -305,6 +315,8 @@ class SenadoDadosAbertosClient implements SenadoLegislacaoGateway {
                 urls.add(generica);
             }
         }
+
+        urls.addAll(genericas);
 
         if (codigo != null && !codigo.isBlank()) {
             urls.add("https://legis.senado.leg.br/norma/" + codigo);

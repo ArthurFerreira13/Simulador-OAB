@@ -87,6 +87,12 @@ app:
     dias: ${TRIAL_DIAS:7}
 
   legislacao:
+    ingestao:
+      # Fonte externa (Senado/Planalto): 1 chamada por vez, com pausa entre chamadas de REDE (cache em disco não conta).
+      intervalo-requisicoes: ${LEGISLACAO_INTERVALO_REQUISICOES:900ms}
+      # Esperas após HTTP 429/5xx ou falha de rede (o Retry-After da fonte tem prioridade, limitado a retry-after-maximo).
+      backoff: ${LEGISLACAO_BACKOFF:5s,15s,30s}
+      retry-after-maximo: ${LEGISLACAO_RETRY_AFTER_MAXIMO:2m}
     consulta:
       min-rank: ${LEGISLACAO_CONSULTA_MIN_RANK:0.15}
     embedding:
