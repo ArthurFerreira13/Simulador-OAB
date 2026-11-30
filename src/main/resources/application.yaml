@@ -93,6 +93,9 @@ app:
       # Esperas após HTTP 429/5xx ou falha de rede (o Retry-After da fonte tem prioridade, limitado a retry-after-maximo).
       backoff: ${LEGISLACAO_BACKOFF:5s,15s,30s}
       retry-after-maximo: ${LEGISLACAO_RETRY_AFTER_MAXIMO:2m}
+      # Disparo automático da carga ao subir (use só quando for carregar; a carga roda em segundo plano).
+      carga-ao-iniciar: ${LEGISLACAO_CARGA_AO_INICIAR:false}
+      carga-gerar-embeddings: ${LEGISLACAO_CARGA_EMBEDDINGS:false}
     consulta:
       min-rank: ${LEGISLACAO_CONSULTA_MIN_RANK:0.15}
     embedding:

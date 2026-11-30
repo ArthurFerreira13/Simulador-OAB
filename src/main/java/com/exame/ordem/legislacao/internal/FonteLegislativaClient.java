@@ -6,7 +6,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -233,10 +235,7 @@ class FonteLegislativaClient implements FonteLegislativa {
                 .GET()
                 .build();
 
-        HttpResponse<byte[]> response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
-        synchronized (ritmo) {
-            ultimaChamadaNanos = System.nanoTime(); // o intervalo conta a partir do FIM da resposta
-        }
+        HttpResponse<InputStream> response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
         if (response.statusCode() / 100 != 2) {
             Long retryAfter = response.headers().firstValue("Retry-After").map(v -> {
                 try {
@@ -245,15 +244,58 @@ class FonteLegislativaClient implements FonteLegislativa {
                     return null; // data HTTP: ignora e usa o backoff
                 }
             }).orElse(null);
+            try {
+                response.body().close();
+            } catch (IOException ignorado) {
+                // só liberando a conexão
+            }
+            marcarFimDaChamada();
             throw new HttpStatusException(response.statusCode(), retryAfter);
-        }
-        byte[] bytes = response.body();
-        if (bytes == null || bytes.length == 0) {
-            throw new IOException("Corpo vazio (0 bytes)");
         }
         Charset charset = response.headers().firstValue("Content-Type")
                 .map(FonteLegislativaClient::charsetDe).orElse(null);
+        byte[] bytes;
+        try {
+            bytes = lerBytesResiliente(response.body(), charset);
+        } finally {
+            marcarFimDaChamada(); // o intervalo conta a partir do FIM da resposta
+        }
+        if (bytes.length == 0) {
+            throw new IOException("Corpo vazio (0 bytes)");
+        }
         return decodificarBytes(bytes, charset);
+    }
+
+    private void marcarFimDaChamada() {
+        synchronized (ritmo) {
+            ultimaChamadaNanos = System.nanoTime();
+        }
+    }
+
+    /**
+     * Lê o corpo inteiro. Alguns servidores encerram a conexão antes do terminador do transfer-encoding
+     * chunked; se o HTML já chegou completo ({@code </html>} ou {@code </body>}), aproveita o que veio.
+     */
+    private byte[] lerBytesResiliente(InputStream in, Charset charset) throws IOException {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        byte[] chunk = new byte[8192];
+        try (in) {
+            int lidos;
+            while ((lidos = in.read(chunk)) != -1) {
+                buffer.write(chunk, 0, lidos);
+            }
+            return buffer.toByteArray();
+        } catch (IOException e) {
+            byte[] parciais = buffer.toByteArray();
+            if (parciais.length > 0) {
+                String texto = decodificarBytes(parciais, charset).toLowerCase(Locale.ROOT);
+                if (texto.contains("</html>") || texto.contains("</body>")) {
+                    log.warn("Conexão encerrada antes do fim do corpo, mas o HTML completo já chegou ({} bytes).", parciais.length);
+                    return parciais;
+                }
+            }
+            throw e;
+        }
     }
 
     private static Charset charsetDe(String contentType) {
