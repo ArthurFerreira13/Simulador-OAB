@@ -59,6 +59,9 @@ logging:
     org.hibernate.SQL: ${LOG_HIBERNATE_SQL:warn}
     org.flywaydb: info
     com.exame.ordem.tutor.service.ProvedorPingService: ${LOG_PING_LEVEL:info}
+    # ⬇️ ADICIONADO: logs do módulo de legislação
+    com.exame.ordem.legislacao: ${LOG_LEGISLACAO_LEVEL:info}
+    # ⬆️ FIM DA ADIÇÃO
 
 app:
   admin:
@@ -96,6 +99,13 @@ app:
       # Disparo automático da carga ao subir (use só quando for carregar; a carga roda em segundo plano).
       carga-ao-iniciar: ${LEGISLACAO_CARGA_AO_INICIAR:false}
       carga-gerar-embeddings: ${LEGISLACAO_CARGA_EMBEDDINGS:false}
+      # ⬇️ ADICIONADO: propriedades que estavam faltando (usavam padrão do record)
+      diretorio-cache: ${LEGISLACAO_DIRETORIO_CACHE:data/cache-legislacao}
+      job-timeout: ${LEGISLACAO_JOB_TIMEOUT:PT15M}
+      connect-timeout: ${LEGISLACAO_CONNECT_TIMEOUT:PT15S}
+      request-timeout: ${LEGISLACAO_REQUEST_TIMEOUT:PT30S}
+      reaper-intervalo: ${LEGISLACAO_REAPER_INTERVALO:PT5M}
+      # ⬆️ FIM DA ADIÇÃO
     consulta:
       min-rank: ${LEGISLACAO_CONSULTA_MIN_RANK:0.15}
     embedding:

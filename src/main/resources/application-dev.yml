@@ -30,6 +30,9 @@ logging:
     org.hibernate.SQL: ${LOG_HIBERNATE_SQL:warn}
     org.flywaydb: info
     com.exame.ordem.tutor.service.ProvedorPingService: ${LOG_PING_LEVEL:info}
+    # ⬇️ ADICIONADO: logs do módulo de legislação (para acompanhar a carga no dev)
+    com.exame.ordem.legislacao: ${LOG_LEGISLACAO_LEVEL:info}
+    # ⬆️ FIM DA ADIÇÃO
 
 app:
   rate-limit:
@@ -42,6 +45,20 @@ app:
         window: 1h
 
   legislacao:
+    # ⬇️ ADICIONADO: bloco 'ingestao' que não existia no dev.
+    # Sem isso, o dev herda 'carga-ao-iniciar: false' do application.yaml e a carga nunca roda.
+    ingestao:
+      carga-ao-iniciar: ${LEGISLACAO_CARGA_AO_INICIAR:true}          # dispara carga ao subir
+      carga-gerar-embeddings: ${LEGISLACAO_CARGA_EMBEDDINGS:true}    # gera embeddings após a carga
+      intervalo-requisicoes: ${LEGISLACAO_INTERVALO_REQUISICOES:900ms}
+      backoff: ${LEGISLACAO_BACKOFF:5s,15s,30s}
+      retry-after-maximo: ${LEGISLACAO_RETRY_AFTER_MAXIMO:2m}
+      diretorio-cache: ${LEGISLACAO_DIRETORIO_CACHE:data/cache-legislacao}
+      job-timeout: ${LEGISLACAO_JOB_TIMEOUT:PT15M}
+      connect-timeout: ${LEGISLACAO_CONNECT_TIMEOUT:PT15S}
+      request-timeout: ${LEGISLACAO_REQUEST_TIMEOUT:PT30S}
+      reaper-intervalo: ${LEGISLACAO_REAPER_INTERVALO:PT5M}
+    # ⬆️ FIM DA ADIÇÃO
     consulta:
       min-rank: ${LEGISLACAO_CONSULTA_MIN_RANK:0.15}
     embedding:

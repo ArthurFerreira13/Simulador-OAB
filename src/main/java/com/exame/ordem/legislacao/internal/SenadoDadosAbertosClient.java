@@ -42,8 +42,6 @@ class SenadoDadosAbertosClient implements SenadoLegislacaoGateway {
 
     @Override
     public List<ItemIngestaoLegislacao> buscarNormas(FiltroSenadoLegislacao filtro) {
-        // Se a norma já possui URL oficial compilada conhecida no Planalto, vai direto nela
-        // (evita que fallback de URL alternativa baixe ficha catalográfica do Senado/Câmara).
         if (filtro.pagina() == null || filtro.pagina() <= 1) {
             String especieV25 = especieOuOutra(filtro.siglaTipoSenado());
             String numeroNorm = normalizarNumero(filtro.numero());
@@ -56,7 +54,20 @@ class SenadoDadosAbertosClient implements SenadoLegislacaoGateway {
         String chaveCacheLista = montarChaveCacheLista(filtro);
 
         String jsonBruto = fonteLegislativa.obterConteudo(url, null, chaveCacheLista).conteudo();
-        JsonNode root = jsonMapper.readTree(jsonBruto);
+        if (jsonBruto == null || jsonBruto.isBlank()) {
+            log.warn("Resposta vazia do Senado para URL: {}", url);
+            return fallbackLocalSeDisponivel(filtro, url);
+        }
+
+        JsonNode root;
+        try {
+            root = jsonMapper.readTree(jsonBruto);
+        } catch (Exception e) {
+            String preview = jsonBruto.length() > 300 ? jsonBruto.substring(0, 300) + "..." : jsonBruto;
+            log.warn("Falha ao interpretar JSON do Senado para URL: {} | Erro: {} | Trecho: {}",
+                    url, e.getMessage(), preview);
+            return fallbackLocalSeDisponivel(filtro, url);
+        }
 
         JsonNode listaNode = extrairListaDocumentos(root);
         if (listaNode == null || listaNode.isMissingNode() || listaNode.isNull()) {
@@ -88,7 +99,7 @@ class SenadoDadosAbertosClient implements SenadoLegislacaoGateway {
             ItemIngestaoLegislacao item = converterParaItem(normaNode, filtro);
             if (item == null) {
                 ignorados++;
-                String tipoIgnorado = textoDe(normaNode, "tipo", "siglaTipo");
+                String tipoIgnorado = textoDe(normaNode, "tipo", "siglaTipo", "siglaTipoDocumento");
                 if (tipoIgnorado != null) {
                     tiposIgnorados.add(tipoIgnorado);
                 }
@@ -111,22 +122,29 @@ class SenadoDadosAbertosClient implements SenadoLegislacaoGateway {
     }
 
     private JsonNode extrairListaDocumentos(JsonNode root) {
-        JsonNode listaDoc = root.path("ListaDocumento");
-        if (!listaDoc.isMissingNode()) {
-            JsonNode docs = listaDoc.path("documentos").path("documento");
-            if (!docs.isMissingNode() && !docs.isNull()) {
-                return docs;
-            }
-            JsonNode docsPascal = listaDoc.path("Documentos").path("Documento");
-            if (!docsPascal.isMissingNode() && !docsPascal.isNull()) {
-                return docsPascal;
+        for (String raiz : List.of("ListaDocumento", "ListaNormas")) {
+            JsonNode wrapper = root.path(raiz);
+            if (!wrapper.isMissingNode()) {
+                for (String colecao : List.of("documentos", "Documentos", "normas", "Normas")) {
+                    JsonNode colNode = wrapper.path(colecao);
+                    if (!colNode.isMissingNode()) {
+                        for (String item : List.of("documento", "Documento", "norma", "Norma")) {
+                            JsonNode itens = colNode.path(item);
+                            if (!itens.isMissingNode() && !itens.isNull()) {
+                                return itens;
+                            }
+                        }
+                    }
+                }
             }
         }
-        JsonNode genericoDoc = root.findValue("documento");
-        if (genericoDoc != null && !genericoDoc.isNull()) {
-            return genericoDoc;
+        for (String chave : List.of("documento", "Documento", "norma", "Norma")) {
+            JsonNode generico = root.findValue(chave);
+            if (generico != null && !generico.isNull()) {
+                return generico;
+            }
         }
-        return root.findValue("Documento");
+        return null;
     }
 
     private List<ItemIngestaoLegislacao> fallbackLocalSeDisponivel(FiltroSenadoLegislacao filtro, String urlConsulta) {

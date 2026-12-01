@@ -5,6 +5,9 @@ import com.exame.ordem.legislacao.dto.ResumoIngestaoLote;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -71,6 +74,9 @@ public class LegislacaoCargaService {
 
     private final SenadoLegislacaoIngestaoService ingestaoService;
     private final EmbeddingLegislacaoService embeddingService;
+    private final boolean cargaAutomatica;
+    private final boolean gerarEmbeddingsAutomatico;
+
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "legislacao-carga");
         t.setDaemon(true);
@@ -80,10 +86,24 @@ public class LegislacaoCargaService {
 
     private volatile StatusCarga status = new StatusCarga(Estado.OCIOSO, null, null, 0, 0, null, List.of(), null);
 
-    public LegislacaoCargaService(SenadoLegislacaoIngestaoService ingestaoService,
-                                  EmbeddingLegislacaoService embeddingService) {
+    public LegislacaoCargaService(
+            SenadoLegislacaoIngestaoService ingestaoService,
+            EmbeddingLegislacaoService embeddingService,
+            @Value("${app.legislacao.carga-automatica:false}") boolean cargaAutomatica,
+            @Value("${app.legislacao.gerar-embeddings-automatico:true}") boolean gerarEmbeddingsAutomatico) {
         this.ingestaoService = ingestaoService;
         this.embeddingService = embeddingService;
+        this.cargaAutomatica = cargaAutomatica;
+        this.gerarEmbeddingsAutomatico = gerarEmbeddingsAutomatico;
+    }
+
+    @EventListener(ApplicationReadyEvent.class)
+    public void aoIniciarAplicacao() {
+        if (!cargaAutomatica) {
+            return;
+        }
+        boolean disparada = iniciar(gerarEmbeddingsAutomatico, List.of());
+        log.info("Carga automática de legislação disparada: {}", disparada);
     }
 
     public StatusCarga status() {
