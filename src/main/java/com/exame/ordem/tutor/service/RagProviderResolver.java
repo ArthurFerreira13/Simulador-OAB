@@ -4,7 +4,7 @@ import com.exame.ordem.system.embedding.EmbeddingErrors;
 import com.exame.ordem.tutor.config.RagProperties;
 import com.exame.ordem.tutor.internal.ComentariosRepository;
 import com.exame.ordem.tutor.internal.FonteRag;
-import com.exame.ordem.tutor.internal.ProvedorEmbedding;
+import com.exame.ordem.questoes.ia.ProvedorEmbedding;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.model.embedding.EmbeddingModel;

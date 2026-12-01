@@ -1,6 +1,5 @@
-package com.exame.ordem.tutor.internal;
+package com.exame.ordem.questoes.ia;
 
-import com.exame.ordem.tutor.dto.ComentarioPendente;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.List;

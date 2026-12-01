@@ -2,7 +2,7 @@ package com.exame.ordem.tutor.service;
 
 import com.exame.ordem.tutor.config.RagProperties;
 import com.exame.ordem.tutor.config.SemanticCacheProperties;
-import com.exame.ordem.tutor.internal.ProvedorEmbedding;
+import com.exame.ordem.questoes.ia.ProvedorEmbedding;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.model.embedding.EmbeddingModel;
 import org.slf4j.Logger;

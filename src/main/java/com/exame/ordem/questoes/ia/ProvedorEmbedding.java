@@ -1,4 +1,4 @@
-package com.exame.ordem.tutor.internal;
+package com.exame.ordem.questoes.ia;
 
 /**
  * Provedores de embedding do RAG. Fonte única do nome da tabela pgvector e do prefixo de log:

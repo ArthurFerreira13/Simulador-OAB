@@ -1,6 +1,6 @@
 package com.exame.ordem.tutor.config;
 
-import com.exame.ordem.tutor.internal.ProvedorEmbedding;
+import com.exame.ordem.questoes.ia.ProvedorEmbedding;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;

@@ -1,17 +1,16 @@
-package com.exame.ordem.tutor.config;
+package com.exame.ordem.questoes.ia;
 
-import com.exame.ordem.tutor.internal.ComentariosPendentesRepository;
-import com.exame.ordem.tutor.internal.ProvedorEmbedding;
 import com.exame.ordem.tutor.service.EmbeddingIndexador;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.model.embedding.EmbeddingModel;
 import dev.langchain4j.model.google.genai.GoogleGenAiEmbeddingModel;
 import dev.langchain4j.store.embedding.EmbeddingStore;
 import dev.langchain4j.store.embedding.pgvector.PgVectorEmbeddingStore;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.context.annotation.Conditional;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -29,23 +28,27 @@ import javax.sql.DataSource;
  * <p>Beans do Gemini só são criados quando a chave contém texto; uma
  * propriedade vazia equivale a provedor desabilitado.
  *
- * <p><b>Nome da tabela:</b> vem de {@link ProvedorEmbedding#GEMINI#tabela()},
- * fonte única do identificador. Alterar o enum propaga para o store e para
- * o repositório de pendentes simultaneamente.
+ * <p><b>Nome da tabela:</b> vem de {@link ProvedorEmbedding#GEMINI}
+ * ({@code tabela()}), fonte única do identificador. Alterar o enum propaga
+ * para o store e para o repositório de pendentes simultaneamente.
  *
  * <p><b>{@code @Primary}:</b> Gemini é o embedder padrão quando ambos os
  * provedores estão disponíveis. Toda injeção no projeto usa
  * {@code @Qualifier}; o {@code @Primary} é defesa contra injeções futuras
  * sem qualificador.
+ *
+ * <p><b>Transição:</b> {@link EmbeddingProperties} é registrada aqui
+ * temporariamente. Quando o registro de propriedades de Questões IA for
+ * centralizado, remover o {@code @EnableConfigurationProperties} desta classe.
  */
 @Configuration(proxyBeanMethods = false)
+@EnableConfigurationProperties(EmbeddingProperties.class)
 class GeminiEmbeddingConfig {
 
     @Primary
     @Bean("geminiEmbeddingModel")
     @Conditional(GeminiApiKeyConfiguredCondition.class)
-    EmbeddingModel geminiEmbeddingModel(TutorProperties props) {
-        var cfg = props.embedding();
+    EmbeddingModel geminiEmbeddingModel(EmbeddingProperties cfg) {
         return GoogleGenAiEmbeddingModel.builder()
                 .apiKey(cfg.geminiApiKey())
                 .modelName(cfg.model())
@@ -57,11 +60,11 @@ class GeminiEmbeddingConfig {
     @Primary
     @Bean("geminiEmbeddingStore")
     @Conditional(GeminiApiKeyConfiguredCondition.class)
-    EmbeddingStore<TextSegment> geminiEmbeddingStore(DataSource dataSource, TutorProperties props) {
+    EmbeddingStore<TextSegment> geminiEmbeddingStore(DataSource dataSource, EmbeddingProperties cfg) {
         return PgVectorEmbeddingStore.datasourceBuilder()
                 .datasource(dataSource)
-                .table(ProvedorEmbedding.GEMINI.tabela()) // antes: literal "comentario_embedding_gemini"
-                .dimension(props.embedding().geminiDimension())
+                .table(ProvedorEmbedding.GEMINI.tabela())
+                .dimension(cfg.geminiDimension())
                 .createTable(false)
                 .dropTableFirst(false)
                 .build();

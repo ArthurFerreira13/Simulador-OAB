@@ -1,4 +1,4 @@
-package com.exame.ordem.tutor.dto;
+package com.exame.ordem.questoes.ia;
 
 /**
  * Alternativa com comentário ainda não indexada em uma tabela pgvector.
