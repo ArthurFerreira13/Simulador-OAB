@@ -26,12 +26,16 @@ public class LegislacaoIngestaoController {
         this.cargaService = cargaService;
     }
 
-    /** Ex.: POST /api/admin/legislacao/ingestao?normas=LINDB&normas=CLT&embeddings=false (sem "normas" = todas). */
+    /**
+     * Ex.: POST /api/admin/legislacao/ingestao?normas=LINDB&normas=CLT&embeddings=false (sem "normas" = todas).
+     * Com {@code reprocessar=true} reaplica o parser mesmo se o texto da fonte não mudou.
+     */
     @PostMapping
     public ResponseEntity<StatusCarga> iniciar(
             @RequestParam(defaultValue = "false") boolean embeddings,
+            @RequestParam(defaultValue = "false") boolean reprocessar,
             @RequestParam(required = false) List<String> normas) {
-        boolean iniciou = cargaService.iniciar(embeddings, normas);
+        boolean iniciou = cargaService.iniciar(embeddings, normas, reprocessar);
         return ResponseEntity.status(iniciou ? HttpStatus.ACCEPTED : HttpStatus.CONFLICT).body(cargaService.status());
     }
 

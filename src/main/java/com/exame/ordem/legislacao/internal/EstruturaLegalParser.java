@@ -20,8 +20,12 @@ import java.util.regex.Pattern;
  */
 public final class EstruturaLegalParser {
 
-    /** Versão do parser. Mudar invalida o cache/checksum de documentos já parseados. */
-    public static final String VERSAO = "estrutura-texto-7";
+    /**
+     * Versão do parser. Fica registrada no documento e no job (pipeline) para rastreio. Mudá-la NÃO
+     * reprocessa sozinha: o checksum é do texto da fonte. Para reaplicar um parser novo sobre o mesmo
+     * texto, a ingestão precisa de forcarReprocessamento=true.
+     */
+    public static final String VERSAO = "estrutura-texto-8";
 
     public enum Tipo { PARTE, LIVRO, TITULO, CAPITULO, SECAO, SUBSECAO, ARTIGO, PARAGRAFO, INCISO, ALINEA }
 
@@ -82,11 +86,16 @@ public final class EstruturaLegalParser {
 
     /**
      * Linha do quadro de histórico de alterações da página do Senado. Não é dispositivo da norma.
-     * Exige palavra-chave de alteração mesmo após vírgula para não descartar "Art. 7, caput, ...".
+     *
+     * <p>Formato: "Art. 7 - Alteração", "Art. 7, caput, Inciso 21 - Acréscimo Vetado ...". A palavra-chave
+     * só vale logo após o hífen que segue a referência. Procurá-la em qualquer ponto da linha descartava
+     * artigos em vigor cujo texto traz "(Redação dada pela ...)", "revogada", "inclusive" etc.
+     * (ex.: CP art. 14, CPP art. 319, CPC art. 14).
      */
     private static final Pattern LINHA_HISTORICO = Pattern.compile(
             "^(?:Art\\.?|\\u00A7)\\s*\\d+(?:\\.\\d{3})*(?:-[A-Z])?"
-                    + "(?:.*" + PALAVRAS_HISTORICO_ALT + ".*)$",
+                    + "(?:,[^-]{0,80})?\\s*-\\s*"
+                    + PALAVRAS_HISTORICO_ALT + ".*$",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
     private static final int NIVEIS_ESTRUTURA = 6;

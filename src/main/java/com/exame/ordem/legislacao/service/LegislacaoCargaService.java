@@ -90,7 +90,7 @@ public class LegislacaoCargaService {
             SenadoLegislacaoIngestaoService ingestaoService,
             EmbeddingLegislacaoService embeddingService,
             @Value("${app.legislacao.carga-automatica:false}") boolean cargaAutomatica,
-            @Value("${app.legislacao.gerar-embeddings-automatico:true}") boolean gerarEmbeddingsAutomatico) {
+            @Value("${app.legislacao.gerar-embeddings-automatico:false}") boolean gerarEmbeddingsAutomatico) {
         this.ingestaoService = ingestaoService;
         this.embeddingService = embeddingService;
         this.cargaAutomatica = cargaAutomatica;
@@ -117,6 +117,14 @@ public class LegislacaoCargaService {
      * @return false se já há uma carga em andamento
      */
     public boolean iniciar(boolean gerarEmbeddings, List<String> filtroNomes) {
+        return iniciar(gerarEmbeddings, filtroNomes, false);
+    }
+
+    /**
+     * @param reprocessar reaplica o parser mesmo com o texto da fonte idêntico ao já publicado
+     *                    (use depois de corrigir o parser; sem isso a carga volta SEM_MUDANCA)
+     */
+    public boolean iniciar(boolean gerarEmbeddings, List<String> filtroNomes, boolean reprocessar) {
         List<NormaAlvo> alvos = selecionar(filtroNomes);
         if (alvos.isEmpty()) {
             throw new IllegalArgumentException("Nenhuma norma da lista corresponde ao filtro informado.");
@@ -125,7 +133,7 @@ public class LegislacaoCargaService {
             return false;
         }
         status = new StatusCarga(Estado.EXECUTANDO, Instant.now(), null, alvos.size(), 0, null, List.of(), null);
-        executor.submit(() -> executar(alvos, gerarEmbeddings));
+        executor.submit(() -> executar(alvos, gerarEmbeddings, reprocessar));
         return true;
     }
 
@@ -140,13 +148,13 @@ public class LegislacaoCargaService {
                 .toList();
     }
 
-    private void executar(List<NormaAlvo> alvos, boolean gerarEmbeddings) {
+    private void executar(List<NormaAlvo> alvos, boolean gerarEmbeddings, boolean reprocessar) {
         Instant inicio = status.iniciadoEm();
         List<ResultadoNorma> resultados = new ArrayList<>();
         try {
             for (NormaAlvo alvo : alvos) {
                 atualizar(inicio, alvos.size(), alvo.nomeCurto(), resultados, null);
-                resultados.add(ingerir(alvo));
+                resultados.add(ingerir(alvo, reprocessar));
             }
 
             String embeddings = null;
@@ -172,10 +180,10 @@ public class LegislacaoCargaService {
         }
     }
 
-    private ResultadoNorma ingerir(NormaAlvo alvo) {
+    private ResultadoNorma ingerir(NormaAlvo alvo, boolean reprocessar) {
         try {
             var filtro = FiltroSenadoLegislacao.normaEspecifica(
-                    alvo.tipo(), alvo.numero(), alvo.ano(), alvo.nomeCurto(), null, alvo.aliases(), Set.of());
+                    alvo.tipo(), alvo.numero(), alvo.ano(), alvo.nomeCurto(), null, alvo.aliases(), Set.of(), reprocessar);
             ResumoIngestaoLote resumo = ingestaoService.ingerirPorFiltro(filtro, false);
             boolean ok = resumo.totalProcessadas() > 0 && resumo.falhas() == 0;
             String detalhe = resumo.totalProcessadas() == 0
