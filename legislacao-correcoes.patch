@@ -1,900 +1,138 @@
-diff --git a/docs/legislacao-auditoria.sql b/docs/legislacao-auditoria.sql
-new file mode 100644
-index 0000000..2e4d22e
---- /dev/null
-+++ b/docs/legislacao-auditoria.sql
-@@ -0,0 +1,81 @@
-+-- Auditoria pós-ingestão do módulo legislacao (schema public).
-+-- Rode depois de cada carga. Resultados esperados estão em cada bloco.
-+
-+-- 4.1 Inventário: uma linha por norma, com o documento hoje PUBLICADO.
-+--     (agregações separadas: juntar documento x dispositivo x versão numa só consulta multiplica as contagens)
-+WITH disp AS (
-+    SELECT d.norma_id,
-+           count(*)                                  AS total_dispositivos,
-+           count(*) FILTER (WHERE d.tipo = 'ARTIGO') AS total_artigos
-+      FROM legislacao_dispositivo d
-+     GROUP BY d.norma_id
-+), vers AS (
-+    SELECT d.norma_id,
-+           count(*)                         AS total_versoes,
-+           count(*) FILTER (WHERE v.atual)  AS versoes_atuais
-+      FROM legislacao_dispositivo d
-+      JOIN legislacao_versao_dispositivo v ON v.dispositivo_id = d.id
-+     GROUP BY d.norma_id
-+), publicado AS (
-+    SELECT DISTINCT ON (j.norma_id)
-+           j.norma_id, f.fonte, f.url, f.consolidado, f.coletado_em
-+      FROM legislacao_ingestao_job j
-+      JOIN legislacao_documento_fonte f ON f.id = j.documento_id
-+     WHERE j.estado = 'PUBLISHED'
-+     ORDER BY j.norma_id, j.finalizado_em DESC NULLS LAST, j.criado_em DESC
-+)
-+SELECT n.especie, n.numero, n.ano, n.nome_curto,
-+       p.fonte, p.url AS url_efetiva, p.consolidado, p.coletado_em,
-+       COALESCE(d.total_dispositivos, 0) AS total_dispositivos,
-+       COALESCE(d.total_artigos, 0)      AS total_artigos,
-+       COALESCE(v.total_versoes, 0)      AS total_versoes,
-+       COALESCE(v.versoes_atuais, 0)     AS versoes_atuais
-+  FROM legislacao_norma n
-+  LEFT JOIN disp      d ON d.norma_id = n.id
-+  LEFT JOIN vers      v ON v.norma_id = n.id
-+  LEFT JOIN publicado p ON p.norma_id = n.id
-+ ORDER BY n.especie, n.ano, n.numero;
-+
-+-- 4.2 Situação das versões ATUAIS por norma.
-+--     Fonte não compilada deve ter 'unknown' alto e 'vigentes' = 0; fonte compilada, o contrário.
-+SELECT n.nome_curto,
-+       count(*)                                          AS versoes_atuais,
-+       count(*) FILTER (WHERE v.situacao = 'VIGENTE')    AS vigentes,
-+       count(*) FILTER (WHERE v.situacao = 'UNKNOWN')    AS unknown,
-+       count(*) FILTER (WHERE v.situacao = 'REVOGADO')   AS revogados,
-+       count(*) FILTER (WHERE v.situacao = 'VETADO')     AS vetados
-+  FROM legislacao_norma n
-+  JOIN legislacao_dispositivo d ON d.norma_id = n.id
-+  JOIN legislacao_versao_dispositivo v ON v.dispositivo_id = d.id AND v.atual
-+ GROUP BY n.id, n.nome_curto
-+ ORDER BY n.nome_curto;
-+
-+-- 4.3 Jobs: estado de cada ingestão (id é UUID, então ordene por data, não por id).
-+SELECT j.criado_em, n.nome_curto, j.estado, j.etapa, j.tentativas, j.finalizado_em, left(j.erro, 200) AS erro
-+  FROM legislacao_ingestao_job j
-+  JOIN legislacao_norma n ON n.id = j.norma_id
-+ ORDER BY j.criado_em DESC
-+ LIMIT 50;
-+
-+-- 5.1 Deve voltar ZERO linhas: normas sem dispositivos.
-+SELECT n.nome_curto FROM legislacao_norma n
-+ WHERE NOT EXISTS (SELECT 1 FROM legislacao_dispositivo d WHERE d.norma_id = n.id);
-+
-+-- 5.2 Deve voltar ZERO linhas: URL efetiva suspeita (página SPA do Senado, /textocompilado, endpoint da API).
-+SELECT n.nome_curto, f.url
-+  FROM legislacao_documento_fonte f
-+  JOIN legislacao_norma n ON n.id = f.norma_id
-+ WHERE f.url IS NULL
-+    OR f.url ~ '/textocompilado/?$'
-+    OR f.url LIKE 'https://legis.senado.leg.br/norma/%'
-+    OR f.url LIKE '%/dadosabertos/%';
-+
-+-- 5.3 Deve voltar ZERO linhas: jobs com falha ou ainda em andamento.
-+SELECT n.nome_curto, j.estado, j.criado_em, left(j.erro, 200) AS erro
-+  FROM legislacao_ingestao_job j
-+  JOIN legislacao_norma n ON n.id = j.norma_id
-+ WHERE j.estado IN ('FAILED', 'PENDING', 'FETCHED', 'PARSING', 'PARSED', 'EMBEDDING', 'VALIDATING')
-+ ORDER BY j.criado_em DESC;
-+
-+-- 5.4 Contagem de normas para comparar com o universo esperado.
-+SELECT count(*) AS total_normas FROM legislacao_norma;
-diff --git a/src/main/java/com/exame/ordem/legislacao/config/LegislacaoCargaRunner.java b/src/main/java/com/exame/ordem/legislacao/config/LegislacaoCargaRunner.java
-new file mode 100644
-index 0000000..cd54ad8
---- /dev/null
-+++ b/src/main/java/com/exame/ordem/legislacao/config/LegislacaoCargaRunner.java
-@@ -0,0 +1,36 @@
-+package com.exame.ordem.legislacao.config;
-+
-+import com.exame.ordem.legislacao.service.LegislacaoCargaService;
-+import org.slf4j.Logger;
-+import org.slf4j.LoggerFactory;
-+import org.springframework.beans.factory.annotation.Value;
-+import org.springframework.boot.ApplicationArguments;
-+import org.springframework.boot.ApplicationRunner;
-+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-+import org.springframework.stereotype.Component;
-+
-+/**
-+ * Dispara a carga ao subir a aplicação, só quando {@code app.legislacao.ingestao.carga-ao-iniciar=true}
-+ * (variável LEGISLACAO_CARGA_AO_INICIAR). A carga roda em segundo plano; a aplicação sobe normalmente.
-+ */
-+@Component
-+@ConditionalOnProperty(name = "app.legislacao.ingestao.carga-ao-iniciar", havingValue = "true")
-+class LegislacaoCargaRunner implements ApplicationRunner {
-+
-+    private static final Logger log = LoggerFactory.getLogger(LegislacaoCargaRunner.class);
-+
-+    private final LegislacaoCargaService cargaService;
-+    private final boolean gerarEmbeddings;
-+
-+    LegislacaoCargaRunner(LegislacaoCargaService cargaService,
-+                          @Value("${app.legislacao.ingestao.carga-gerar-embeddings:false}") boolean gerarEmbeddings) {
-+        this.cargaService = cargaService;
-+        this.gerarEmbeddings = gerarEmbeddings;
-+    }
-+
-+    @Override
-+    public void run(ApplicationArguments args) {
-+        boolean iniciou = cargaService.iniciar(gerarEmbeddings, null);
-+        log.info("Carga de legislação ao iniciar: {}", iniciou ? "disparada em segundo plano" : "já em andamento");
-+    }
-+}
-diff --git a/src/main/java/com/exame/ordem/legislacao/config/LegislacaoIngestaoProperties.java b/src/main/java/com/exame/ordem/legislacao/config/LegislacaoIngestaoProperties.java
-index dd30326..4f0e710 100644
---- a/src/main/java/com/exame/ordem/legislacao/config/LegislacaoIngestaoProperties.java
-+++ b/src/main/java/com/exame/ordem/legislacao/config/LegislacaoIngestaoProperties.java
-@@ -4,6 +4,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
+diff -ruN a/src/main/java/com/exame/ordem/legislacao/internal/EstruturaLegalParser.java b/src/main/java/com/exame/ordem/legislacao/internal/EstruturaLegalParser.java
+--- a/src/main/java/com/exame/ordem/legislacao/internal/EstruturaLegalParser.java
++++ b/src/main/java/com/exame/ordem/legislacao/internal/EstruturaLegalParser.java
+@@ -15,7 +15,7 @@
+ public final class EstruturaLegalParser {
 
- import java.nio.file.Path;
- import java.time.Duration;
-+import java.util.List;
+     // Versão atualizada para refletir as correções
+-    public static final String VERSAO = "estrutura-texto-4";
++    public static final String VERSAO = "estrutura-texto-5";
 
- @ConfigurationProperties(prefix = "app.legislacao.ingestao")
- public record LegislacaoIngestaoProperties(
-@@ -13,7 +14,13 @@ public record LegislacaoIngestaoProperties(
-         Duration connectTimeout,
-         Duration requestTimeout,
-         /** Job em andamento sem atividade por mais que isso é considerado órfão (processo caiu no meio). */
--        Duration jobTimeout
-+        Duration jobTimeout,
-+        /** Pausa mínima entre chamadas de REDE à fonte (cache em disco não conta). 0 desliga (testes). */
-+        Duration intervaloRequisicoes,
-+        /** Esperas entre tentativas após HTTP 429/5xx ou falha de rede; o tamanho da lista define as retentativas. */
-+        List<Duration> backoff,
-+        /** Teto para o cabeçalho Retry-After, para um valor absurdo da fonte não travar a ingestão. */
-+        Duration retryAfterMaximo
- ) {
-     public LegislacaoIngestaoProperties {
-         diretorioCache = diretorioCache != null ? diretorioCache : Path.of("data/cache-legislacao");
-@@ -22,5 +29,12 @@ public record LegislacaoIngestaoProperties(
-         connectTimeout = connectTimeout != null ? connectTimeout : Duration.ofSeconds(15);
-         requestTimeout = requestTimeout != null ? requestTimeout : Duration.ofSeconds(30);
-         jobTimeout = jobTimeout != null && jobTimeout.isPositive() ? jobTimeout : Duration.ofMinutes(15);
-+        intervaloRequisicoes = intervaloRequisicoes != null && !intervaloRequisicoes.isNegative()
-+                ? intervaloRequisicoes : Duration.ofMillis(900);
-+        backoff = backoff != null && !backoff.isEmpty()
-+                ? List.copyOf(backoff)
-+                : List.of(Duration.ofSeconds(5), Duration.ofSeconds(15), Duration.ofSeconds(30));
-+        retryAfterMaximo = retryAfterMaximo != null && retryAfterMaximo.isPositive()
-+                ? retryAfterMaximo : Duration.ofMinutes(2);
-     }
- }
-\ No newline at end of file
-diff --git a/src/main/java/com/exame/ordem/legislacao/controller/LegislacaoIngestaoController.java b/src/main/java/com/exame/ordem/legislacao/controller/LegislacaoIngestaoController.java
-new file mode 100644
-index 0000000..491b9ca
---- /dev/null
-+++ b/src/main/java/com/exame/ordem/legislacao/controller/LegislacaoIngestaoController.java
-@@ -0,0 +1,42 @@
-+package com.exame.ordem.legislacao.controller;
-+
-+import com.exame.ordem.legislacao.service.LegislacaoCargaService;
-+import com.exame.ordem.legislacao.service.LegislacaoCargaService.StatusCarga;
-+import org.springframework.http.HttpStatus;
-+import org.springframework.http.ResponseEntity;
-+import org.springframework.web.bind.annotation.GetMapping;
-+import org.springframework.web.bind.annotation.PostMapping;
-+import org.springframework.web.bind.annotation.RequestMapping;
-+import org.springframework.web.bind.annotation.RequestParam;
-+import org.springframework.web.bind.annotation.RestController;
-+
-+import java.util.List;
-+
-+/**
-+ * Disparador da carga de legislação (só ADMIN: a regra /api/admin/** vem do SecurityConfig).
-+ * POST inicia em segundo plano e responde 202; GET mostra o andamento.
-+ */
-+@RestController
-+@RequestMapping("/api/admin/legislacao/ingestao")
-+public class LegislacaoIngestaoController {
-+
-+    private final LegislacaoCargaService cargaService;
-+
-+    LegislacaoIngestaoController(LegislacaoCargaService cargaService) {
-+        this.cargaService = cargaService;
-+    }
-+
-+    /** Ex.: POST /api/admin/legislacao/ingestao?normas=LINDB&normas=CLT&embeddings=false (sem "normas" = todas). */
-+    @PostMapping
-+    public ResponseEntity<StatusCarga> iniciar(
-+            @RequestParam(defaultValue = "false") boolean embeddings,
-+            @RequestParam(required = false) List<String> normas) {
-+        boolean iniciou = cargaService.iniciar(embeddings, normas);
-+        return ResponseEntity.status(iniciou ? HttpStatus.ACCEPTED : HttpStatus.CONFLICT).body(cargaService.status());
-+    }
-+
-+    @GetMapping
-+    public StatusCarga status() {
-+        return cargaService.status();
-+    }
-+}
-diff --git a/src/main/java/com/exame/ordem/legislacao/internal/FonteLegislativaClient.java b/src/main/java/com/exame/ordem/legislacao/internal/FonteLegislativaClient.java
-index 496686a..428aff3 100644
---- a/src/main/java/com/exame/ordem/legislacao/internal/FonteLegislativaClient.java
-+++ b/src/main/java/com/exame/ordem/legislacao/internal/FonteLegislativaClient.java
-@@ -1,21 +1,18 @@
- package com.exame.ordem.legislacao.internal;
+     public enum Tipo { PARTE, LIVRO, TITULO, CAPITULO, SECAO, SUBSECAO, ARTIGO, PARAGRAFO, INCISO, ALINEA }
 
-+import com.exame.ordem.legislacao.config.LegislacaoIngestaoProperties;
- import com.exame.ordem.legislacao.service.FonteLegislativa;
--import okhttp3.MediaType;
--import okhttp3.OkHttpClient;
--import okhttp3.Request;
--import okhttp3.Response;
--import okhttp3.ResponseBody;
- import org.slf4j.Logger;
- import org.slf4j.LoggerFactory;
--import org.springframework.beans.factory.annotation.Value;
- import org.springframework.stereotype.Component;
+@@ -71,12 +71,21 @@
+     private static final Pattern NORMA_ALTERADORA = Pattern.compile(
+             "\\bpel[oa]s?\\s+(.{3,300})$", Pattern.CASE_INSENSITIVE);
 
- import java.io.ByteArrayOutputStream;
--import java.io.EOFException;
- import java.io.IOException;
- import java.io.InputStream;
--import java.net.ProtocolException;
-+import java.net.URI;
-+import java.net.http.HttpClient;
-+import java.net.http.HttpRequest;
-+import java.net.http.HttpResponse;
- import java.nio.ByteBuffer;
- import java.nio.charset.CharacterCodingException;
- import java.nio.charset.Charset;
-@@ -31,6 +28,8 @@ import java.util.Locale;
- import java.util.Map;
- import java.util.Set;
- import java.util.concurrent.ConcurrentHashMap;
-+import java.util.regex.Matcher;
-+import java.util.regex.Pattern;
-
- @Component
- class FonteLegislativaClient implements FonteLegislativa {
-@@ -39,21 +38,30 @@ class FonteLegislativaClient implements FonteLegislativa {
-     private static final String USER_AGENT =
-             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-
-+    private static final Pattern CHARSET = Pattern.compile("charset=\"?([\\w-]+)", Pattern.CASE_INSENSITIVE);
++    /** Palavras-chave que identificam uma linha do quadro de histórico de alterações. */
++    private static final String PALAVRAS_HISTORICO_ALT =
++            "(?:Altera|Acr[e\u00E9]scimo|Revoga|Vetad|Reda[c\u00E7]|Inclus|Renumera)";
 +
-     private final Path cacheDir;
--    private final OkHttpClient okHttpClient;
-+    private final HttpClient httpClient;
-+    private final Duration requestTimeout;
-+    private final long intervaloMs;
-+    private final List<Duration> backoff;
-+    private final Duration retryAfterMaximo;
-     private final Map<String, List<String>> urlsAlternativasPorChave = new ConcurrentHashMap<>();
+     /**
+      * Linha do quadro de histórico de alterações da página do Senado, ex.:
+      * "Art. 7 - Alteração", "Art. 7, caput, Inciso 21, Alínea b - Acréscimo Vetado Lei nº ...",
+      * "§ 2 - Revogação". Não é dispositivo da norma. Dispositivo real traz o ordinal logo após o número
+      * ("Art. 7º"), e referência quebrada pela linha também ("Art. 3º, III"); o quadro não.
++     *
++     * <p>Agora a palavra-chave é obrigatória também no ramo da vírgula: assim "Art. 7, caput, é livre..."
++     * (artigo real) não é engolido pelo filtro de histórico.
+      */
+     private static final Pattern LINHA_HISTORICO = Pattern.compile(
+             "^(?:Art\\.?|\u00A7)\\s*\\d+(?:\\.\\d{3})*(?:-[A-Z])?"
+-                    + "(?:,.*|\\s*[\u00BA\u00B0]?\\s*-\\s*(?:Altera|Acr[e\u00E9]scimo|Revoga|Vetad|Reda[c\u00E7]|Inclus|Renumera).*)$",
++                    + "(?:.*" + PALAVRAS_HISTORICO_ALT + ".*)$",
+             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
--    FonteLegislativaClient(
--            @Value("${app.legislacao.cache-dir:data/cache-legislacao}") String cacheDirPath
--    ) {
--        this.cacheDir = Path.of(cacheDirPath);
--        this.okHttpClient = new OkHttpClient.Builder()
--                .connectTimeout(Duration.ofSeconds(15))
--                .readTimeout(Duration.ofSeconds(30))
--                .writeTimeout(Duration.ofSeconds(15))
--                .followRedirects(true)
--                .followSslRedirects(true)
--                .retryOnConnectionFailure(true)
-+    /** Serializa as chamadas de rede (concorrência 1) e guarda o instante da última, para o intervalo mínimo. */
-+    private final Object ritmo = new Object();
-+    private long ultimaChamadaNanos = 0L;
-+    private boolean houveChamada = false;
+     private static final int NIVEIS_ESTRUTURA = 6;
+
+     /** Trava: aspas que nunca fecham não podem engolir o resto da norma. */
+     private static final int MAX_LINHAS_CITACAO = 300;
+
++    /** Abaixo disso, avisa que o parser provavelmente perdeu dispositivos. */
++    private static final int MINIMO_ESPERADO_DISPOSITIVOS = 50;
 +
-+    FonteLegislativaClient(LegislacaoIngestaoProperties props) {
-+        this.cacheDir = props.diretorioCache();
-+        this.requestTimeout = props.requestTimeout();
-+        this.intervaloMs = props.intervaloRequisicoes().toMillis();
-+        this.backoff = props.backoff();
-+        this.retryAfterMaximo = props.retryAfterMaximo();
-+        this.httpClient = HttpClient.newBuilder()
-+                .connectTimeout(props.connectTimeout())
-+                .followRedirects(HttpClient.Redirect.ALWAYS)
-                 .build();
-     }
+     private EstruturaLegalParser() {}
 
-@@ -128,7 +136,8 @@ class FonteLegislativaClient implements FonteLegislativa {
-             return false;
-         }
-         if (chaveCache != null && (chaveCache.startsWith("SENADO_LISTA_") || chaveCache.startsWith("SENADO_DETALHE_"))) {
--            return true;
-+            String ini = conteudo.stripLeading();
-+            return ini.startsWith("{") || ini.startsWith("[");
-         }
-         String lower = conteudo.toLowerCase(Locale.ROOT);
-         if (lower.contains("<app-root") && !lower.contains("art.")) {
-@@ -137,72 +146,170 @@ class FonteLegislativaClient implements FonteLegislativa {
-         return conteudo.length() >= 200 && (lower.contains("art.") || lower.contains("ementa") || lower.contains("<html") || lower.contains("<p"));
-     }
-
-+    /** HTTP que não foi 2xx; guarda o status e o Retry-After (em segundos) quando a fonte informou. */
-+    private static final class HttpStatusException extends IOException {
-+        private final int status;
-+        private final Long retryAfterSegundos;
+@@ -132,6 +141,16 @@
+         Resultado r = montar(nos);
+         List<String> avisosFinais = new ArrayList<>(avisosAnalise);
+         avisosFinais.addAll(r.avisos());
 +
-+        HttpStatusException(int status, Long retryAfterSegundos) {
-+            super("HTTP " + status);
-+            this.status = status;
-+            this.retryAfterSegundos = retryAfterSegundos;
++        // Sanity check: se o parser reconheceu pouquíssimos dispositivos, é sinal de fonte truncada,
++        // quebra de linha perdida na conversão HTML->texto, ou parser desatualizado. Fica em primeiro
++        // na lista para aparecer no log imediatamente.
++        if (!r.dispositivos().isEmpty() && r.dispositivos().size() < MINIMO_ESPERADO_DISPOSITIVOS) {
++            avisosFinais.add(0, "SUSPEITO: apenas " + r.dispositivos().size()
++                    + " dispositivos reconhecidos; verifique quebra de linha e formato da fonte.");
 +        }
-+
-+        /** 4xx (exceto 408 e 429) não melhora com nova tentativa. */
-+        boolean definitivo() {
-+            return status >= 400 && status < 500 && status != 408 && status != 429;
-+        }
-+    }
-+
-+    /**
-+     * Tenta baixar com pausa entre chamadas e backoff (5s, 15s, 30s por padrão) em 429/5xx/falha de rede,
-+     * respeitando Retry-After. Devolve null quando esgota as tentativas ou a fonte não existe (4xx).
-+     */
-     private String baixarComRetries(String url) {
--        for (int tentativa = 1; tentativa <= 3; tentativa++) {
-+        for (int tentativa = 0; tentativa <= backoff.size(); tentativa++) {
-+            Duration espera;
-             try {
--                return baixarViaOkHttp(url);
--            } catch (Exception e) {
--                log.warn("Falha HTTP em {} (tentativa {}/3): {}", url, tentativa, e.getMessage());
--                if (tentativa < 3) {
--                    try {
--                        Thread.sleep(1000L * tentativa);
--                    } catch (InterruptedException ie) {
--                        Thread.currentThread().interrupt();
--                        return null;
--                    }
-+                aguardarRitmo();
-+                return baixarViaHttp(url);
-+            } catch (InterruptedException ie) {
-+                Thread.currentThread().interrupt();
-+                return null;
-+            } catch (HttpStatusException e) {
-+                if (e.definitivo()) {
-+                    log.info("Fonte indisponível em {} ({}); sem novas tentativas.", url, e.getMessage());
-+                    return null;
-                 }
-+                espera = e.retryAfterSegundos != null
-+                        ? min(Duration.ofSeconds(e.retryAfterSegundos), retryAfterMaximo)
-+                        : null;
-+                log.warn("{} em {} (tentativa {}/{})", e.getMessage(), url, tentativa + 1, backoff.size() + 1);
-+            } catch (IllegalArgumentException e) {
-+                log.warn("URL inválida '{}': {}", url, e.getMessage());
-+                return null;
-+            } catch (IOException e) {
-+                espera = null;
-+                log.warn("Falha de rede em {} (tentativa {}/{}): {}", url, tentativa + 1, backoff.size() + 1, e.getMessage());
-+            }
-+
-+            if (tentativa == backoff.size()) {
-+                return null;
-+            }
-+            Duration pausa = espera != null ? espera : backoff.get(tentativa);
-+            try {
-+                Thread.sleep(pausa.toMillis());
-+            } catch (InterruptedException ie) {
-+                Thread.currentThread().interrupt();
-+                return null;
-             }
-         }
-         return null;
+         return new Resultado(r.dispositivos(), List.copyOf(avisosFinais));
      }
 
--    private String baixarViaOkHttp(String url) throws IOException {
--        Request request = new Request.Builder()
--                .url(url)
-+    private static Duration min(Duration a, Duration b) {
-+        return a.compareTo(b) <= 0 ? a : b;
-+    }
-+
-+    /** Garante o intervalo mínimo desde a última chamada de rede. O lock também limita a 1 chamada por vez. */
-+    private void aguardarRitmo() throws InterruptedException {
-+        synchronized (ritmo) {
-+            if (intervaloMs > 0 && houveChamada) {
-+                long decorridoMs = (System.nanoTime() - ultimaChamadaNanos) / 1_000_000L;
-+                long falta = intervaloMs - decorridoMs;
-+                if (falta > 0) {
-+                    Thread.sleep(falta);
+@@ -198,18 +217,34 @@
+             return estrutural(m.group(1), m.group(2), linha, estrutura);
+         }
+         m = ARTIGO.matcher(linha);
+-        // "Art. 3º, III, desta Lei" no começo da linha é referência quebrada pela quebra de linha, não cabeça de artigo.
+-        if (m.find() && !linha.substring(m.end()).stripLeading().startsWith(",")) {
+-            String num = m.group(1);
+-            boolean ordinal = linha.substring(m.start(1) + num.length()).stripLeading()
+-                    .matches("^(\\u00BA|\\u00B0|o(?!\\p{L})).*");
+-            String letra = m.group(2);
+-            String sufixo = (ordinal ? "\u00BA" : "") + (letra != null ? "-" + letra : "");
+-            String chave = "art-" + num.replace(".", "") + (letra != null ? "-" + letra : "");
+-            No n = new No(Tipo.ARTIGO, "Art. " + num + sufixo, chave, ultimoEstrutural(estrutura));
+-            n.linhas.add(linha);
+-            return n;
++        if (m.find()) {
++            String depois = linha.substring(m.end()).stripLeading();
++            boolean referencia = depois.startsWith(",");
++            if (!referencia && m.group(2) == null && !depois.isEmpty()) {
++                // Sem sufixo -X, o que vem depois do número precisa parecer início de artigo
++                // (maiúscula, dígito ou parêntese). "desta Lei", "do CPC", "e ss." -> referência.
++                String corpo = depois.replaceFirst("^[-\u2013\u2014]\\s*", "").stripLeading();
++                if (!corpo.isEmpty()) {
++                    int cp = corpo.codePointAt(0);
++                    referencia = !(Character.isUpperCase(cp) || Character.isDigit(cp) || cp == '(');
 +                }
 +            }
-+            houveChamada = true;
-+            ultimaChamadaNanos = System.nanoTime();
-+        }
-+    }
-+
-+    private String baixarViaHttp(String url) throws IOException, InterruptedException {
-+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
-+                .timeout(requestTimeout)
-                 .header("User-Agent", USER_AGENT)
-                 .header("Accept", "text/html,application/xhtml+xml,application/xml,application/json;q=0.9,*/*;q=0.8")
-                 .header("Accept-Language", "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7")
--                .get()
-+                .GET()
-                 .build();
-
--        try (Response response = okHttpClient.newCall(request).execute()) {
--            if (!response.isSuccessful()) {
--                throw new IOException("HTTP " + response.code() + " (" + response.message() + ")");
--            }
--            ResponseBody body = response.body();
--            if (body == null) {
--                return "";
--            }
--            MediaType mediaType = body.contentType();
--            Charset charset = mediaType != null ? mediaType.charset() : null;
--            byte[] bytes = lerBytesResiliente(body.byteStream(), charset);
--            if (bytes.length == 0) {
--                throw new IOException("Corpo vazio (0 bytes)");
-+        HttpResponse<InputStream> response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
-+        if (response.statusCode() / 100 != 2) {
-+            Long retryAfter = response.headers().firstValue("Retry-After").map(v -> {
-+                try {
-+                    return Long.valueOf(Math.max(0L, Long.parseLong(v.trim())));
-+                } catch (NumberFormatException e) {
-+                    return null; // data HTTP: ignora e usa o backoff
-+                }
-+            }).orElse(null);
-+            try {
-+                response.body().close();
-+            } catch (IOException ignorado) {
-+                // só liberando a conexão
-             }
--            return decodificarBytes(bytes, charset);
-+            marcarFimDaChamada();
-+            throw new HttpStatusException(response.statusCode(), retryAfter);
-+        }
-+        Charset charset = response.headers().firstValue("Content-Type")
-+                .map(FonteLegislativaClient::charsetDe).orElse(null);
-+        byte[] bytes;
-+        try {
-+            bytes = lerBytesResiliente(response.body(), charset);
-+        } finally {
-+            marcarFimDaChamada(); // o intervalo conta a partir do FIM da resposta
-+        }
-+        if (bytes.length == 0) {
-+            throw new IOException("Corpo vazio (0 bytes)");
-+        }
-+        return decodificarBytes(bytes, charset);
-+    }
-+
-+    private void marcarFimDaChamada() {
-+        synchronized (ritmo) {
-+            ultimaChamadaNanos = System.nanoTime();
-         }
-     }
-
-+    /**
-+     * Lê o corpo inteiro. Alguns servidores encerram a conexão antes do terminador do transfer-encoding
-+     * chunked; se o HTML já chegou completo ({@code </html>} ou {@code </body>}), aproveita o que veio.
-+     */
-     private byte[] lerBytesResiliente(InputStream in, Charset charset) throws IOException {
-         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-         byte[] chunk = new byte[8192];
--        try {
-+        try (in) {
-             int lidos;
-             while ((lidos = in.read(chunk)) != -1) {
-                 buffer.write(chunk, 0, lidos);
-             }
-             return buffer.toByteArray();
--        } catch (EOFException | ProtocolException e) {
-+        } catch (IOException e) {
-             byte[] parciais = buffer.toByteArray();
--            String parcialTexto = decodificarBytes(parciais, charset).toLowerCase(Locale.ROOT);
--            if (parcialTexto.contains("</html>") || parcialTexto.contains("</body>")) {
--                log.warn("Conexão encerrada antes do terminador chunked, mas o HTML completo já foi recebido ({} bytes).", parciais.length);
--                return parciais;
-+            if (parciais.length > 0) {
-+                String texto = decodificarBytes(parciais, charset).toLowerCase(Locale.ROOT);
-+                if (texto.contains("</html>") || texto.contains("</body>")) {
-+                    log.warn("Conexão encerrada antes do fim do corpo, mas o HTML completo já chegou ({} bytes).", parciais.length);
-+                    return parciais;
-+                }
-             }
-             throw e;
-         }
-     }
-
-+    private static Charset charsetDe(String contentType) {
-+        Matcher m = CHARSET.matcher(contentType);
-+        if (!m.find()) {
++            if (!referencia) {
++                String num = m.group(1);
++                boolean ordinal = linha.substring(m.start(1) + num.length()).stripLeading()
++                        .matches("^(\\u00BA|\\u00B0|o(?!\\p{L})).*");
++                String letra = m.group(2);
++                String sufixo = (ordinal ? "\u00BA" : "") + (letra != null ? "-" + letra : "");
++                String chave = "art-" + num.replace(".", "") + (letra != null ? "-" + letra : "");
++                No n = new No(Tipo.ARTIGO, "Art. " + num + sufixo, chave, ultimoEstrutural(estrutura));
++                n.linhas.add(linha);
++                return n;
++            }
++            // É referência: cai no texto corrido do dispositivo atual (retorna null).
 +            return null;
-+        }
-+        try {
-+            return Charset.forName(m.group(1).trim());
-+        } catch (RuntimeException e) {
-+            return null;
-+        }
-+    }
-+
-     private String decodificarBytes(byte[] bytes, Charset declarado) {
-         if (bytes == null || bytes.length == 0) {
-             return "";
-diff --git a/src/main/java/com/exame/ordem/legislacao/internal/FontesTextoOficiais.java b/src/main/java/com/exame/ordem/legislacao/internal/FontesTextoOficiais.java
-new file mode 100644
-index 0000000..5fc33ba
---- /dev/null
-+++ b/src/main/java/com/exame/ordem/legislacao/internal/FontesTextoOficiais.java
-@@ -0,0 +1,83 @@
-+package com.exame.ordem.legislacao.internal;
-+
-+import java.util.ArrayList;
-+import java.util.List;
-+import java.util.Map;
-+import java.util.Optional;
-+
-+/**
-+ * Onde buscar o TEXTO integral de normas conhecidas. A API lista.json do Senado devolve só metadados
-+ * (tipo, número, ementa...) e a página {@code legis.senado.leg.br/norma/{id}} é uma SPA sem o texto no HTML,
-+ * então o texto vem do Planalto (versão compilada, com as notas "Redação dada..."/"Revogado...").
-+ * Chave: ESPECIE:numero:ano (a mesma espécie da V25).
-+ */
-+final class FontesTextoOficiais {
-+
-+    record Fonte(String url, boolean consolidado) {}
-+
-+    private static final String P = "https://www.planalto.gov.br/ccivil_03/";
-+
-+    private static final Map<String, Fonte> FONTES = Map.ofEntries(
-+            Map.entry("CONSTITUICAO::1988", new Fonte(P + "constituicao/constituicaocompilado.htm", true)),
-+            Map.entry("DECRETO_LEI:4657:1942", new Fonte(P + "decreto-lei/del4657compilado.htm", true)),
-+            Map.entry("DECRETO_LEI:2848:1940", new Fonte(P + "decreto-lei/del2848compilado.htm", true)),
-+            Map.entry("DECRETO_LEI:3689:1941", new Fonte(P + "decreto-lei/del3689compilado.htm", true)),
-+            Map.entry("DECRETO_LEI:5452:1943", new Fonte(P + "decreto-lei/del5452.htm", true)),
-+            Map.entry("LEI:8906:1994", new Fonte(P + "leis/l8906.htm", true)),
-+            Map.entry("LEI:8078:1990", new Fonte(P + "leis/l8078compilado.htm", true)),
-+            Map.entry("LEI:5172:1966", new Fonte(P + "leis/l5172compilado.htm", true)),
-+            Map.entry("LEI:10406:2002", new Fonte(P + "leis/2002/l10406compilada.htm", true)),
-+            Map.entry("LEI:13105:2015", new Fonte(P + "_ato2015-2018/2015/lei/l13105.htm", true)),
-+            Map.entry("LEI:8069:1990", new Fonte(P + "leis/l8069.htm", true))
-+    );
-+
-+    private FontesTextoOficiais() {}
-+
-+    static Optional<Fonte> para(String especie, String numero, Integer ano) {
-+        if (especie == null) return Optional.empty();
-+        String chave = especie + ":" + (numero == null ? "" : numero) + ":" + (ano == null ? "" : ano);
-+        return Optional.ofNullable(FONTES.get(chave));
-+    }
-+
-+    /**
-+     * Palpites de URL do Planalto para normas fora da lista conhecida (melhor esforço: o Planalto não tem
-+     * padrão único). URL que não existir devolve 404 e é descartada sem retry. Nunca é tratada como
-+     * consolidada por presunção; só o nome da URL ("compilad[ao]") a marca assim.
-+     */
-+    static List<String> genericas(String especie, String numero, Integer ano) {
-+        List<String> urls = new ArrayList<>();
-+        if (especie == null || numero == null || numero.isBlank()) return urls;
-+        String n = numero.trim();
-+        switch (especie) {
-+            case "DECRETO_LEI" -> {
-+                urls.add(P + "decreto-lei/del" + n + "compilado.htm");
-+                urls.add(P + "decreto-lei/del" + n + ".htm");
-+            }
-+            case "LEI_COMPLEMENTAR" -> {
-+                urls.add(P + "leis/lcp/lcp" + n + "compilado.htm");
-+                urls.add(P + "leis/lcp/lcp" + n + ".htm");
-+            }
-+            case "LEI" -> {
-+                if (ano == null) {
-+                    urls.add(P + "leis/l" + n + ".htm");
-+                } else if (ano < 2000) {
-+                    urls.add(P + "leis/l" + n + "compilado.htm");
-+                    urls.add(P + "leis/l" + n + ".htm");
-+                } else if (ano <= 2003) {
-+                    urls.add(P + "leis/" + ano + "/l" + n + "compilada.htm");
-+                    urls.add(P + "leis/" + ano + "/l" + n + ".htm");
-+                } else if (ano <= 2006) {
-+                    urls.add(P + "_Ato2004-2006/" + ano + "/Lei/L" + n + "compilado.htm");
-+                    urls.add(P + "_Ato2004-2006/" + ano + "/Lei/L" + n + ".htm");
-+                } else {
-+                    String ciclo = ano <= 2010 ? "2007-2010" : ano <= 2014 ? "2011-2014" : ano <= 2018 ? "2015-2018"
-+                            : ano <= 2022 ? "2019-2022" : "2023-2026";
-+                    urls.add(P + "_ato" + ciclo + "/" + ano + "/lei/l" + n + "compilado.htm");
-+                    urls.add(P + "_ato" + ciclo + "/" + ano + "/lei/l" + n + ".htm");
-+                }
-+            }
-+            default -> { }
-+        }
-+        return urls;
-+    }
-+}
-diff --git a/src/main/java/com/exame/ordem/legislacao/internal/SenadoDadosAbertosClient.java b/src/main/java/com/exame/ordem/legislacao/internal/SenadoDadosAbertosClient.java
-index e5eab52..97d008d 100644
+         }
+         if (artigo == null) {
+             return null; // texto anterior ao primeiro artigo (preâmbulo, epígrafe, ementa)
+         }
+
+diff -ruN a/src/main/java/com/exame/ordem/legislacao/internal/SenadoDadosAbertosClient.java b/src/main/java/com/exame/ordem/legislacao/internal/SenadoDadosAbertosClient.java
 --- a/src/main/java/com/exame/ordem/legislacao/internal/SenadoDadosAbertosClient.java
 +++ b/src/main/java/com/exame/ordem/legislacao/internal/SenadoDadosAbertosClient.java
-@@ -106,14 +106,17 @@ class SenadoDadosAbertosClient implements SenadoLegislacaoGateway {
-     }
-
-     private List<ItemIngestaoLegislacao> fallbackLocalSeDisponivel(FiltroSenadoLegislacao filtro, String urlConsulta) {
--        if (filtro.arquivoFallbackLocal() == null || !Files.exists(filtro.arquivoFallbackLocal())) {
-+        String especieV25 = especieOuOutra(filtro.siglaTipoSenado());
-+        String numeroNorm = normalizarNumero(filtro.numero());
-+        var oficial = FontesTextoOficiais.para(especieV25, numeroNorm, filtro.ano());
-+        boolean temLocal = filtro.arquivoFallbackLocal() != null && Files.exists(filtro.arquivoFallbackLocal());
-+        if (!temLocal && oficial.isEmpty()) {
-             return List.of();
-         }
--        log.info("Acionando fallback local {} para filtro {} {}/{}",
--                filtro.arquivoFallbackLocal(), filtro.siglaTipoSenado(), filtro.numero(), filtro.ano());
-+        log.info("Senado sem resultado; usando {} para filtro {} {}/{}",
-+                temLocal ? "fallback local " + filtro.arquivoFallbackLocal() : "fonte oficial " + oficial.get().url(),
-+                filtro.siglaTipoSenado(), filtro.numero(), filtro.ano());
-
--        String especieV25 = especieOuOutra(filtro.siglaTipoSenado());
--        String numeroNorm = normalizarNumero(filtro.numero());
-         String nomeCurto = primeiroNaoVazio(
-                 filtro.nomeCurtoOverride(),
-                 (filtro.siglaTipoSenado() != null ? filtro.siglaTipoSenado() + " " : "")
-@@ -140,14 +143,15 @@ class SenadoDadosAbertosClient implements SenadoLegislacaoGateway {
-             aliases.add(nomeCurto);
-         }
-
-+        boolean usaOficial = !temLocal;
-         return List.of(new ItemIngestaoLegislacao(
--                "LOCAL_" + especieV25 + "_" + (numeroNorm != null ? numeroNorm : "SN") + "_" + (filtro.ano() != null ? filtro.ano() : "0000"),
--                null,
-+                (usaOficial ? "OFICIAL_" : "LOCAL_") + especieV25 + "_" + (numeroNorm != null ? numeroNorm : "SN") + "_" + (filtro.ano() != null ? filtro.ano() : "0000"),
-+                usaOficial ? oficial.get().url() : null,
-                 filtro.arquivoFallbackLocal(),
--                "FALLBACK_LOCAL",
--                urlConsulta,
--                "TEXTO",
--                false,
-+                usaOficial ? "PLANALTO" : "FALLBACK_LOCAL",
-+                usaOficial ? oficial.get().url() : urlConsulta,
-+                usaOficial ? "HTML" : "TEXTO",
-+                usaOficial && oficial.get().consolidado(),
-                 filtro.indexarNoTutor(),
-                 filtro.forcarReprocessamento(),
-                 false,
-@@ -212,10 +216,15 @@ class SenadoDadosAbertosClient implements SenadoLegislacaoGateway {
-                 buscarCampoRecursivo(detalheRoot, Set.of("datapublicacao", "publicacao"), v -> v.length() >= 10)
-         );
-
--        List<String> urlsCandidatas = resolverUrlsCandidatas(node, detalheRoot, codigo);
-+        List<String> urlsCandidatas = new ArrayList<>();
-+        var oficial = FontesTextoOficiais.para(especieV25, numeroNormalizado, ano);
-+        oficial.ifPresent(f -> urlsCandidatas.add(f.url()));
-+        resolverUrlsCandidatas(node, detalheRoot, codigo,
-+                        FontesTextoOficiais.genericas(especieV25, numeroNormalizado, ano)).stream()
-+                .filter(u -> !urlsCandidatas.contains(u)).forEach(urlsCandidatas::add);
-         String urlTexto = urlsCandidatas.isEmpty() ? null : urlsCandidatas.get(0);
--        boolean consolidado = urlsCandidatas.stream()
--                .anyMatch(u -> u.toLowerCase(Locale.ROOT).contains("compila"));
-+        boolean consolidado = oficial.map(FontesTextoOficiais.Fonte::consolidado).orElse(false)
-+                || urlsCandidatas.stream().anyMatch(u -> u.toLowerCase(Locale.ROOT).contains("compila"));
-
-         String chaveCache = "SENADO_" + especieV25 + "_"
-                 + (numeroNormalizado != null ? numeroNormalizado : "SN") + "_"
-@@ -276,7 +285,8 @@ class SenadoDadosAbertosClient implements SenadoLegislacaoGateway {
-         }
-     }
-
--    private List<String> resolverUrlsCandidatas(JsonNode node, JsonNode detalheRoot, String codigo) {
-+    private List<String> resolverUrlsCandidatas(JsonNode node, JsonNode detalheRoot, String codigo,
-+                                                List<String> genericas) {
-         Set<String> urls = new LinkedHashSet<>();
-
-         String diretaNoLista = textoDe(node, "urlTexto", "linkTexto", "urlPublicacao", "url");
-@@ -306,6 +316,8 @@ class SenadoDadosAbertosClient implements SenadoLegislacaoGateway {
-             }
-         }
-
-+        urls.addAll(genericas);
+@@ -392,14 +392,30 @@
+     /** Espécie suportada pelo CHECK da V25, ou {@code null} para tipos que não são norma (acórdãos, atos...). */
+     private String mapearEspecieV25(String sigla) {
+-        if (sigla == null) return null;
++        if (sigla == null || sigla.isBlank()) return null;
++        String norm = sigla.trim().toUpperCase(Locale.ROOT);
 +
-         if (codigo != null && !codigo.isBlank()) {
-             urls.add("https://legis.senado.leg.br/norma/" + codigo);
-         }
-diff --git a/src/main/java/com/exame/ordem/legislacao/service/LegislacaoCargaService.java b/src/main/java/com/exame/ordem/legislacao/service/LegislacaoCargaService.java
-new file mode 100644
-index 0000000..cc43344
---- /dev/null
-+++ b/src/main/java/com/exame/ordem/legislacao/service/LegislacaoCargaService.java
-@@ -0,0 +1,181 @@
-+package com.exame.ordem.legislacao.service;
-+
-+import com.exame.ordem.legislacao.dto.FiltroSenadoLegislacao;
-+import com.exame.ordem.legislacao.dto.ResumoIngestaoLote;
-+import jakarta.annotation.PreDestroy;
-+import org.slf4j.Logger;
-+import org.slf4j.LoggerFactory;
-+import org.springframework.stereotype.Service;
-+
-+import java.time.Instant;
-+import java.util.ArrayList;
-+import java.util.List;
-+import java.util.Locale;
-+import java.util.Set;
-+import java.util.concurrent.ExecutorService;
-+import java.util.concurrent.Executors;
-+import java.util.concurrent.atomic.AtomicBoolean;
-+
-+/**
-+ * Disparador da carga das normas do Exame de Ordem. Roda em segundo plano, uma norma por vez
-+ * (a fonte externa tem rate limit; o ritmo é controlado no cliente HTTP), e permite consultar o andamento.
-+ * Reexecutar é seguro: normas já publicadas com o mesmo texto voltam como SEM_MUDANCA.
-+ */
-+@Service
-+public class LegislacaoCargaService {
-+
-+    private static final Logger log = LoggerFactory.getLogger(LegislacaoCargaService.class);
-+
-+    public record NormaAlvo(String tipo, String numero, int ano, String nomeCurto, Set<String> aliases) {}
-+
-+    public enum Estado { OCIOSO, EXECUTANDO, CONCLUIDO }
-+
-+    public record ResultadoNorma(String norma, boolean sucesso, int sucessos, int falhas, String detalhe) {}
-+
-+    public record StatusCarga(
-+            Estado estado,
-+            Instant iniciadoEm,
-+            Instant finalizadoEm,
-+            int total,
-+            int concluidas,
-+            String atual,
-+            List<ResultadoNorma> resultados,
-+            String embeddings
-+    ) {}
-+
-+    /** Normas do edital (tipo = sigla do Senado). Cada uma tem texto conhecido no Planalto. */
-+    static final List<NormaAlvo> NORMAS_DO_EXAME = List.of(
-+            new NormaAlvo("CON", null, 1988, "Constituição Federal",
-+                    Set.of("cf", "cf 88", "constituicao federal", "constituicao da republica")),
-+            new NormaAlvo("DEL", "4657", 1942, "LINDB",
-+                    Set.of("lindb", "lei de introducao as normas do direito brasileiro", "lei de introducao ao codigo civil")),
-+            new NormaAlvo("LEI", "8906", 1994, "Estatuto da OAB",
-+                    Set.of("estatuto da oab", "estatuto da advocacia", "eoab", "lei 8906 1994")),
-+            new NormaAlvo("LEI", "10406", 2002, "Código Civil",
-+                    Set.of("cc", "codigo civil", "cc 02")),
-+            new NormaAlvo("LEI", "13105", 2015, "Código de Processo Civil",
-+                    Set.of("cpc", "codigo de processo civil", "cpc 15")),
-+            new NormaAlvo("DEL", "2848", 1940, "Código Penal",
-+                    Set.of("cp", "codigo penal")),
-+            new NormaAlvo("DEL", "3689", 1941, "Código de Processo Penal",
-+                    Set.of("cpp", "codigo de processo penal")),
-+            new NormaAlvo("DEL", "5452", 1943, "CLT",
-+                    Set.of("clt", "consolidacao das leis do trabalho")),
-+            new NormaAlvo("LEI", "8078", 1990, "Código de Defesa do Consumidor",
-+                    Set.of("cdc", "codigo de defesa do consumidor")),
-+            new NormaAlvo("LEI", "5172", 1966, "Código Tributário Nacional",
-+                    Set.of("ctn", "codigo tributario nacional")),
-+            new NormaAlvo("LEI", "8069", 1990, "Estatuto da Criança e do Adolescente",
-+                    Set.of("eca", "estatuto da crianca e do adolescente"))
-+    );
-+
-+    private final SenadoLegislacaoIngestaoService ingestaoService;
-+    private final EmbeddingLegislacaoService embeddingService;
-+    private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
-+        Thread t = new Thread(r, "legislacao-carga");
-+        t.setDaemon(true);
-+        return t;
-+    });
-+    private final AtomicBoolean rodando = new AtomicBoolean(false);
-+
-+    private volatile StatusCarga status = new StatusCarga(Estado.OCIOSO, null, null, 0, 0, null, List.of(), null);
-+
-+    public LegislacaoCargaService(SenadoLegislacaoIngestaoService ingestaoService,
-+                                  EmbeddingLegislacaoService embeddingService) {
-+        this.ingestaoService = ingestaoService;
-+        this.embeddingService = embeddingService;
-+    }
-+
-+    public StatusCarga status() {
-+        return status;
-+    }
-+
-+    /**
-+     * Dispara a carga em segundo plano.
-+     *
-+     * @param filtroNomes nomes (ou parte do nome) das normas a carregar; vazio carrega todas
-+     * @return false se já há uma carga em andamento
-+     */
-+    public boolean iniciar(boolean gerarEmbeddings, List<String> filtroNomes) {
-+        List<NormaAlvo> alvos = selecionar(filtroNomes);
-+        if (alvos.isEmpty()) {
-+            throw new IllegalArgumentException("Nenhuma norma da lista corresponde ao filtro informado.");
++        // LEI cobre LEI, LEI-n e LEI-1234 diretamente; evita depender dos padrões abaixo.
++        if (norm.startsWith("LEI-")) {
++            return "LEI";
 +        }
-+        if (!rodando.compareAndSet(false, true)) {
-+            return false;
-+        }
-+        status = new StatusCarga(Estado.EXECUTANDO, Instant.now(), null, alvos.size(), 0, null, List.of(), null);
-+        executor.submit(() -> executar(alvos, gerarEmbeddings));
-+        return true;
-+    }
 +
-+    private List<NormaAlvo> selecionar(List<String> filtroNomes) {
-+        if (filtroNomes == null || filtroNomes.isEmpty()) {
-+            return NORMAS_DO_EXAME;
-+        }
-+        List<String> termos = filtroNomes.stream().map(t -> t.toLowerCase(Locale.ROOT).trim()).toList();
-+        return NORMAS_DO_EXAME.stream()
-+                .filter(n -> termos.stream().anyMatch(t ->
-+                        n.nomeCurto().toLowerCase(Locale.ROOT).contains(t) || n.aliases().contains(t)))
-+                .toList();
-+    }
++        // Remove sufixos numéricos (-1234) e placeholders (-N, -SS). Ex.: LCP-123, DEC-1234,
++        // MPV-1234 viram LCP, DEC, MPV. Sufixos alfabéticos (-A, -B) NÃO são removidos
++        // (variantes reais como LEI-8.666-A). CON-v também não é mapeado de propósito:
++        // a Constituição vem do Planalto, não do Senado.
++        norm = norm.replaceFirst("-\\d+$", "");
++        norm = norm.replaceFirst("-(N|SS)$", "");
 +
-+    private void executar(List<NormaAlvo> alvos, boolean gerarEmbeddings) {
-+        Instant inicio = status.iniciadoEm();
-+        List<ResultadoNorma> resultados = new ArrayList<>();
-+        try {
-+            for (NormaAlvo alvo : alvos) {
-+                atualizar(inicio, alvos.size(), alvo.nomeCurto(), resultados, null);
-+                resultados.add(ingerir(alvo));
-+            }
-+
-+            String embeddings = null;
-+            if (gerarEmbeddings && resultados.stream().anyMatch(ResultadoNorma::sucesso)) {
-+                atualizar(inicio, alvos.size(), "embeddings", resultados, null);
-+                try {
-+                    embeddings = String.valueOf(embeddingService.indexarPendentes());
-+                } catch (RuntimeException e) {
-+                    embeddings = "não executado: " + e.getMessage();
-+                    log.warn("Indexação vetorial após a carga não executada: {}", e.getMessage());
-+                }
-+            }
-+            status = new StatusCarga(Estado.CONCLUIDO, inicio, Instant.now(), alvos.size(), resultados.size(),
-+                    null, List.copyOf(resultados), embeddings);
-+            long falhas = resultados.stream().filter(r -> !r.sucesso()).count();
-+            log.info("Carga de legislação concluída: {} norma(s), {} com falha. {}", resultados.size(), falhas, resultados);
-+        } catch (RuntimeException e) {
-+            log.error("Carga de legislação interrompida: {}", e.getMessage(), e);
-+            status = new StatusCarga(Estado.CONCLUIDO, inicio, Instant.now(), alvos.size(), resultados.size(),
-+                    null, List.copyOf(resultados), "carga interrompida: " + e.getMessage());
-+        } finally {
-+            rodando.set(false);
-+        }
-+    }
-+
-+    private ResultadoNorma ingerir(NormaAlvo alvo) {
-+        try {
-+            var filtro = FiltroSenadoLegislacao.normaEspecifica(
-+                    alvo.tipo(), alvo.numero(), alvo.ano(), alvo.nomeCurto(), null, alvo.aliases(), Set.of());
-+            ResumoIngestaoLote resumo = ingestaoService.ingerirPorFiltro(filtro, false);
-+            boolean ok = resumo.totalProcessadas() > 0 && resumo.falhas() == 0;
-+            String detalhe = resumo.totalProcessadas() == 0
-+                    ? "nenhuma norma encontrada (Senado sem resultado e sem fonte oficial conhecida)"
-+                    : resumo.falhas() > 0 ? "falha na ingestão; veja o log" : "ok";
-+            log.info("Carga: {} -> {}", alvo.nomeCurto(), resumo);
-+            return new ResultadoNorma(alvo.nomeCurto(), ok, resumo.sucessos(), resumo.falhas(), detalhe);
-+        } catch (RuntimeException e) {
-+            log.error("Carga: falha em {}: {}", alvo.nomeCurto(), e.getMessage(), e);
-+            return new ResultadoNorma(alvo.nomeCurto(), false, 0, 1, e.getMessage());
-+        }
-+    }
-+
-+    private void atualizar(Instant inicio, int total, String atual, List<ResultadoNorma> resultados, String embeddings) {
-+        status = new StatusCarga(Estado.EXECUTANDO, inicio, null, total, resultados.size(), atual,
-+                List.copyOf(resultados), embeddings);
-+    }
-+
-+    @PreDestroy
-+    void encerrar() {
-+        executor.shutdownNow();
-+    }
-+}
-diff --git a/src/main/resources/application.yaml b/src/main/resources/application.yaml
-index 5f08537..89a733d 100644
---- a/src/main/resources/application.yaml
-+++ b/src/main/resources/application.yaml
-@@ -87,6 +87,15 @@ app:
-     dias: ${TRIAL_DIAS:7}
-
-   legislacao:
-+    ingestao:
-+      # Fonte externa (Senado/Planalto): 1 chamada por vez, com pausa entre chamadas de REDE (cache em disco não conta).
-+      intervalo-requisicoes: ${LEGISLACAO_INTERVALO_REQUISICOES:900ms}
-+      # Esperas após HTTP 429/5xx ou falha de rede (o Retry-After da fonte tem prioridade, limitado a retry-after-maximo).
-+      backoff: ${LEGISLACAO_BACKOFF:5s,15s,30s}
-+      retry-after-maximo: ${LEGISLACAO_RETRY_AFTER_MAXIMO:2m}
-+      # Disparo automático da carga ao subir (use só quando for carregar; a carga roda em segundo plano).
-+      carga-ao-iniciar: ${LEGISLACAO_CARGA_AO_INICIAR:false}
-+      carga-gerar-embeddings: ${LEGISLACAO_CARGA_EMBEDDINGS:false}
-     consulta:
-       min-rank: ${LEGISLACAO_CONSULTA_MIN_RANK:0.15}
-     embedding:
+-        // O Senado devolve o tipo com sufixo de numeração: LEI-n, DEC-n, EMC-n, MPV-ss...
+-        // Remove o sufixo (-N, -SS) para casar com a sigla base. Sufixos de outros tipos (ex.: CON-v)
+-        // continuam não mapeados de propósito: a Constituição vem da fonte oficial (Planalto).
+-        String norm = sigla.trim().toUpperCase(Locale.ROOT);
+-        if (norm.startsWith("LEI-")) {
+-            return "LEI";
+-        }
+-        norm = norm.replaceFirst("-(N|SS)$", "");
+         return switch (norm) {
+             case "CON", "CF" -> "CONSTITUICAO";
+             case "EMC" -> "EMENDA_CONSTITUCIONAL";

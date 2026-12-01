@@ -42,6 +42,16 @@ class SenadoDadosAbertosClient implements SenadoLegislacaoGateway {
 
     @Override
     public List<ItemIngestaoLegislacao> buscarNormas(FiltroSenadoLegislacao filtro) {
+        // Se a norma já possui URL oficial compilada conhecida no Planalto, vai direto nela
+        // (evita que fallback de URL alternativa baixe ficha catalográfica do Senado/Câmara).
+        if (filtro.pagina() == null || filtro.pagina() <= 1) {
+            String especieV25 = especieOuOutra(filtro.siglaTipoSenado());
+            String numeroNorm = normalizarNumero(filtro.numero());
+            if (FontesTextoOficiais.para(especieV25, numeroNorm, filtro.ano()).isPresent()) {
+                return fallbackLocalSeDisponivel(filtro, LISTA_URL);
+            }
+        }
+
         String url = montarUrlLista(filtro);
         String chaveCacheLista = montarChaveCacheLista(filtro);
 
@@ -68,20 +78,34 @@ class SenadoDadosAbertosClient implements SenadoLegislacaoGateway {
 
         List<ItemIngestaoLegislacao> itens = new ArrayList<>(registros.size());
         int ignorados = 0;
+        Set<String> tiposIgnorados = new LinkedHashSet<>();
+        Set<String> codigosVistos = new LinkedHashSet<>();
         for (JsonNode normaNode : registros) {
+            String codigoRegistro = textoDe(normaNode, "id", "codigo", "codigoDocumento", "codigoNorma");
+            if (codigoRegistro != null && !codigosVistos.add(codigoRegistro)) {
+                continue;
+            }
             ItemIngestaoLegislacao item = converterParaItem(normaNode, filtro);
             if (item == null) {
                 ignorados++;
+                String tipoIgnorado = textoDe(normaNode, "tipo", "siglaTipo");
+                if (tipoIgnorado != null) {
+                    tiposIgnorados.add(tipoIgnorado);
+                }
                 continue;
             }
             itens.add(item);
         }
         if (ignorados > 0) {
-            log.info("{} registro(s) de tipo não suportado ignorados na consulta {}", ignorados, url);
-            if (itens.isEmpty()) {
+            log.info("{} registro(s) de tipo não suportado ignorados (tipos: {}) na consulta {}",
+                    ignorados, tiposIgnorados, url);
+            if (itens.isEmpty() && (filtro.siglaTipoSenado() == null || filtro.siglaTipoSenado().isBlank())) {
                 log.warn("A consulta {} só trouxe tipos não suportados; informe 'tipo' no filtro, senão a "
                         + "paginação por página vazia termina cedo demais.", url);
             }
+        }
+        if (itens.isEmpty() && (filtro.pagina() == null || filtro.pagina() <= 1)) {
+            return fallbackLocalSeDisponivel(filtro, url);
         }
         return itens;
     }
@@ -113,7 +137,7 @@ class SenadoDadosAbertosClient implements SenadoLegislacaoGateway {
         if (!temLocal && oficial.isEmpty()) {
             return List.of();
         }
-        log.info("Senado sem resultado; usando {} para filtro {} {}/{}",
+        log.info("Usando {} para filtro {} {}/{}",
                 temLocal ? "fallback local " + filtro.arquivoFallbackLocal() : "fonte oficial " + oficial.get().url(),
                 filtro.siglaTipoSenado(), filtro.numero(), filtro.ano());
 
@@ -219,9 +243,11 @@ class SenadoDadosAbertosClient implements SenadoLegislacaoGateway {
         List<String> urlsCandidatas = new ArrayList<>();
         var oficial = FontesTextoOficiais.para(especieV25, numeroNormalizado, ano);
         oficial.ifPresent(f -> urlsCandidatas.add(f.url()));
-        resolverUrlsCandidatas(node, detalheRoot, codigo,
-                FontesTextoOficiais.genericas(especieV25, numeroNormalizado, ano)).stream()
-                .filter(u -> !urlsCandidatas.contains(u)).forEach(urlsCandidatas::add);
+        if (oficial.isEmpty()) {
+            resolverUrlsCandidatas(node, detalheRoot, codigo,
+                    FontesTextoOficiais.genericas(especieV25, numeroNormalizado, ano)).stream()
+                    .filter(u -> !urlsCandidatas.contains(u)).forEach(urlsCandidatas::add);
+        }
         String urlTexto = urlsCandidatas.isEmpty() ? null : urlsCandidatas.get(0);
         boolean consolidado = oficial.map(FontesTextoOficiais.Fonte::consolidado).orElse(false)
                 || urlsCandidatas.stream().anyMatch(u -> u.toLowerCase(Locale.ROOT).contains("compila"));
@@ -372,13 +398,17 @@ class SenadoDadosAbertosClient implements SenadoLegislacaoGateway {
                 + (f.pagina() != null ? f.pagina() : 1);
     }
 
-    /** Espécie suportada pelo CHECK da V25, ou {@code null} para tipos que não são norma (acórdãos, atos...). */
     private String mapearEspecieV25(String sigla) {
-        if (sigla == null) return null;
+        if (sigla == null || sigla.isBlank()) return null;
         String norm = sigla.trim().toUpperCase(Locale.ROOT);
+
         if (norm.startsWith("LEI-")) {
             return "LEI";
         }
+
+        norm = norm.replaceFirst("-\\d+$", "");
+        norm = norm.replaceFirst("-(N|SS)$", "");
+
         return switch (norm) {
             case "CON", "CF" -> "CONSTITUICAO";
             case "EMC" -> "EMENDA_CONSTITUCIONAL";
@@ -413,7 +443,6 @@ class SenadoDadosAbertosClient implements SenadoLegislacaoGateway {
         }
     }
 
-    /** O Senado entrega dd/MM/yyyy ("03/09/2026"); o detalhe pode trazer ISO (yyyy-MM-dd[...]). */
     private static final DateTimeFormatter DATA_BR =
             DateTimeFormatter.ofPattern("dd/MM/uuuu").withResolverStyle(ResolverStyle.STRICT);
 
@@ -431,7 +460,6 @@ class SenadoDadosAbertosClient implements SenadoLegislacaoGateway {
         }
     }
 
-    /** Primeira data válida; um valor ilegível da lista não impede de tentar o detalhe. */
     private LocalDate primeiraData(String... valores) {
         for (String v : valores) {
             LocalDate d = parseData(v);

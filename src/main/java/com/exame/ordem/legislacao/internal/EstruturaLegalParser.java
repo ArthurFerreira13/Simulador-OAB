@@ -9,22 +9,22 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Extrai a hierarquia de dispositivos (partes, livros, títulos, capítulos, seções, artigos,
- * parágrafos, incisos e alíneas) de um texto legal já normalizado ({@link TextoNormalizador}).
+ * Extrai a hierarquia de dispositivos de um texto legal normalizado (linhas separadas por {@code \n}).
  *
- * <p>Cada dispositivo guarda só o SEU texto (do marcador até o próximo marcador): o caput de um
- * artigo não inclui os parágrafos, que são dispositivos filhos. As notas editoriais
- * "(Redação dada...)", "(Incluído...)", "(Revogado...)" e "(Vetado)" ficam no texto e são
- * interpretadas: o último estado declarado vence. A AUSÊNCIA de nota nunca vira "vigente" aqui;
- * quem decide isso é a ingestão, conforme a fonte seja consolidada ou não.
+ * <p>Reconhece a estrutura formal (PARTE, LIVRO, TÍTULO, CAPÍTULO, SEÇÃO, SUBSECÇÃO), os artigos
+ * ({@code Art. Nº}) e suas subdivisões (parágrafo, inciso, alínea), na ordem em que aparecem.
+ *
+ * <p>Cada dispositivo recebe uma {@code chaveLogica} estável — a identidade do dispositivo na
+ * hierarquia — que serve de base para versionamento no banco. Texto entre aspas (leis citadas
+ * dentro da norma) e quadros de histórico de alterações do Senado não são dispositivos.
  */
 public final class EstruturaLegalParser {
 
-    public static final String VERSAO = "estrutura-texto-1";
+    /** Versão do parser. Mudar invalida o cache/checksum de documentos já parseados. */
+    public static final String VERSAO = "estrutura-texto-7";
 
     public enum Tipo { PARTE, LIVRO, TITULO, CAPITULO, SECAO, SUBSECAO, ARTIGO, PARAGRAFO, INCISO, ALINEA }
 
-    /** Situação declarada pelo próprio texto do dispositivo. UNKNOWN = o texto não declara nada. */
     public enum Situacao { UNKNOWN, REVOGADO, VETADO }
 
     public enum TipoAlteracao { NENHUMA, REDACAO_DADA, INCLUIDO, RENUMERADO, REVOGADO, VETADO }
@@ -54,23 +54,48 @@ public final class EstruturaLegalParser {
             "^(PARTE|LIVRO|T[\\u00CDI]TULO|CAP[\\u00CDI]TULO|SE[\\u00C7C][\\u00C3A]O|SUBSE[\\u00C7C][\\u00C3A]O)\\s+"
                     + "([IVXLCDM]+(?:-[A-Z])?|[\\u00DAU]NICO|GERAL|ESPECIAL)(?=$|\\s|[-\\u2013\\u2014.])(.*)$",
             Pattern.CASE_INSENSITIVE);
+
     private static final Pattern ARTIGO = Pattern.compile(
-            "^Art\\.?\\s*(\\d+(?:\\.\\d{3})*)\\s*" + ORDINAL + "\\s*(?:-\\s*([A-Z])\\b)?");
+            "^Art\\.?\\s*(\\d+(?:\\.\\d{3})*)\\s*" + ORDINAL + "(?:-([A-Z])\\b)?");
+
     private static final Pattern PARAGRAFO = Pattern.compile(
-            "^\\u00A7\\s*(\\d+(?:\\.\\d{3})*)\\s*" + ORDINAL + "\\s*(?:-\\s*([A-Z])\\b)?");
+            "^\\u00A7\\s*(\\d+(?:\\.\\d{3})*)\\s*" + ORDINAL + "(?:-([A-Z])\\b)?");
+
     private static final Pattern PARAGRAFO_UNICO = Pattern.compile(
             "^Par[\\u00E1a]grafo\\s+[\\u00FAu]nico", Pattern.CASE_INSENSITIVE);
+
     private static final Pattern INCISO = Pattern.compile(
             "^([IVXLCDM]+)(?:\\s*-\\s*([A-Z])\\b)?\\s*[-\\u2013\\u2014]\\s+\\S");
+
     private static final Pattern ALINEA = Pattern.compile("^([a-z])\\)\\s+\\S");
 
     private static final Pattern ANOTACAO = Pattern.compile(
             "\\((Reda[\\u00E7c][\\u00E3a]o dada|Inclu[\\u00ED i]d[oa]|Revogad[oa]|Vetad[oa]|Renumerad[oa])([^)]*)\\)",
             Pattern.CASE_INSENSITIVE);
+
     private static final Pattern NORMA_ALTERADORA = Pattern.compile(
             "\\bpel[oa]s?\\s+(.{3,300})$", Pattern.CASE_INSENSITIVE);
 
+    /** Palavras-chave que identificam uma linha do quadro de histórico de alterações. */
+    private static final String PALAVRAS_HISTORICO_ALT =
+            "(?:Altera|Acr[e\\u00E9]scimo|Revoga|Vetad|Reda[c\\u00E7]|Inclus|Renumera)";
+
+    /**
+     * Linha do quadro de histórico de alterações da página do Senado. Não é dispositivo da norma.
+     * Exige palavra-chave de alteração mesmo após vírgula para não descartar "Art. 7, caput, ...".
+     */
+    private static final Pattern LINHA_HISTORICO = Pattern.compile(
+            "^(?:Art\\.?|\\u00A7)\\s*\\d+(?:\\.\\d{3})*(?:-[A-Z])?"
+                    + "(?:.*" + PALAVRAS_HISTORICO_ALT + ".*)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+
     private static final int NIVEIS_ESTRUTURA = 6;
+
+    /** Trava: aspas que nunca fecham não podem engolir o resto da norma. */
+    private static final int MAX_LINHAS_CITACAO = 300;
+
+    /** Abaixo disso, avisa que o parser provavelmente perdeu dispositivos. */
+    private static final int MINIMO_ESPERADO_DISPOSITIVOS = 50;
 
     private EstruturaLegalParser() {}
 
@@ -78,18 +103,69 @@ public final class EstruturaLegalParser {
         List<No> nos = new ArrayList<>();
         No[] estrutura = new No[NIVEIS_ESTRUTURA];
         No artigo = null, paragrafo = null, inciso = null, atual = null;
+        List<String> avisosAnalise = new ArrayList<>();
+        boolean emCitacao = false;
+        int linhasNaCitacao = 0;
+        boolean emHistorico = false;
 
         for (String linha : textoNormalizado.split("\n")) {
             if (linha.isBlank()) {
                 continue;
             }
+
+            // Parar a leitura ao encontrar o ANEXO (evita engolir tabelas no último artigo).
+            if (linha.matches("^(ANEXO|Anexo)\\b.*") && linha.length() < 100) {
+                break;
+            }
+
+            // Quadro de histórico de alterações (Senado): ignora a linha e as que a continuam.
+            if (!emCitacao && LINHA_HISTORICO.matcher(linha.strip()).matches()) {
+                emHistorico = true;
+                continue;
+            }
+
+            // Texto entre aspas (ex.: artigos de OUTRAS leis reescritos nas disposições finais) não é
+            // dispositivo desta norma: vira texto corrido do dispositivo atual.
+            String t = linha.strip();
+            if (!emCitacao && abreCitacao(t)) {
+                emCitacao = true;
+                linhasNaCitacao = 0;
+            }
+            if (emCitacao) {
+                if (atual != null) {
+                    atual.linhas.add(linha);
+                }
+                linhasNaCitacao++;
+                if (fechaCitacao(t, linhasNaCitacao == 1) || linhasNaCitacao > MAX_LINHAS_CITACAO) {
+                    emCitacao = false;
+                }
+                continue;
+            }
+
             No novo = reconhecer(linha, estrutura, artigo, paragrafo, inciso);
             if (novo == null) {
+                if (emHistorico) {
+                    continue;
+                }
                 if (atual != null) {
                     atual.linhas.add(linha);
                 }
                 continue;
             }
+            emHistorico = false;
+
+            // Preâmbulo descartado: se achamos o primeiro artigo sob estrutura, o "Art. 1" solto anterior
+            // era o decreto de aprovação, não a lei em si. Usa chave ("art-1") para cobrir com ou sem ordinal.
+            if (novo.tipo == Tipo.ARTIGO && "art-1".equals(novo.chave) && novo.pai != null) {
+                boolean jaTemArt1Solto = nos.stream().anyMatch(n -> n.tipo == Tipo.ARTIGO
+                        && "art-1".equals(n.chave) && n.pai == null);
+                if (jaTemArt1Solto) {
+                    nos.clear();
+                    avisosAnalise.add("Preâmbulo descartado ao encontrar o início real da lei "
+                            + "(Art. 1º sob estrutura).");
+                }
+            }
+
             switch (novo.tipo) {
                 case PARTE, LIVRO, TITULO, CAPITULO, SECAO, SUBSECAO -> {
                     int nivel = novo.tipo.ordinal();
@@ -105,7 +181,29 @@ public final class EstruturaLegalParser {
             nos.add(novo);
             atual = novo;
         }
-        return montar(nos);
+
+        Resultado r = montar(nos);
+        List<String> avisosFinais = new ArrayList<>(avisosAnalise);
+        avisosFinais.addAll(r.avisos());
+
+        if (!r.dispositivos().isEmpty() && r.dispositivos().size() < MINIMO_ESPERADO_DISPOSITIVOS) {
+            avisosFinais.add(0, "SUSPEITO: apenas " + r.dispositivos().size()
+                    + " dispositivos reconhecidos; verifique quebra de linha e formato da fonte.");
+        }
+        return new Resultado(r.dispositivos(), List.copyOf(avisosFinais));
+    }
+
+    // ------------------------------------------------------------------ citações
+
+    private static boolean abreCitacao(String t) {
+        return t.startsWith("\u201C") || t.startsWith("\"");
+    }
+
+    private static boolean fechaCitacao(String t, boolean primeiraLinha) {
+        if (t.indexOf('\u201D') >= 0) {
+            return true;
+        }
+        return t.indexOf('"', primeiraLinha ? 1 : 0) >= 0;
     }
 
     // ------------------------------------------------------------------ reconhecimento
@@ -115,8 +213,9 @@ public final class EstruturaLegalParser {
         if (m.matches() && restoValido(m.group(3))) {
             return estrutural(m.group(1), m.group(2), linha, estrutura);
         }
+
         m = ARTIGO.matcher(linha);
-        if (m.find()) {
+        if (m.find() && !linha.substring(m.end()).stripLeading().startsWith(",")) {
             String num = m.group(1);
             boolean ordinal = linha.substring(m.start(1) + num.length()).stripLeading()
                     .matches("^(\\u00BA|\\u00B0|o(?!\\p{L})).*");
@@ -127,9 +226,11 @@ public final class EstruturaLegalParser {
             n.linhas.add(linha);
             return n;
         }
+
         if (artigo == null) {
-            return null; // texto anterior ao primeiro artigo (preâmbulo, epígrafe, ementa)
+            return null;
         }
+
         m = PARAGRAFO_UNICO.matcher(linha);
         if (m.find()) {
             No n = new No(Tipo.PARAGRAFO, "Par\u00E1grafo \u00FAnico", artigo.chave + "/par-unico", artigo);
@@ -167,7 +268,6 @@ public final class EstruturaLegalParser {
         return null;
     }
 
-    /** "Capítulo I deste Título..." é texto corrido; "CAPÍTULO I - DOS DIREITOS" é estrutura. */
     private static boolean restoValido(String resto) {
         String r = resto.strip();
         return r.isEmpty() || !Character.isLowerCase(r.codePointAt(0));
@@ -242,18 +342,20 @@ public final class EstruturaLegalParser {
 
     private static Resultado montar(List<No> nos) {
         List<String> avisos = new ArrayList<>();
-        List<Dispositivo> saida = new ArrayList<>(nos.size());
+        List<Dispositivo> saida = new ArrayList<>();
         Map<String, Integer> repeticoes = new HashMap<>();
         Map<No, String> chaveFinal = new HashMap<>();
         int numeroAnterior = -1;
 
         for (int i = 0; i < nos.size(); i++) {
             No n = nos.get(i);
-            // Chave final: se o pai teve a chave alterada por repetição, os filhos herdam o sufixo.
             String chave = n.chave;
-            if (n.pai != null && chaveFinal.containsKey(n.pai) && !chaveFinal.get(n.pai).equals(n.pai.chave)) {
+
+            if (n.pai != null && chaveFinal.containsKey(n.pai) && !chaveFinal.get(n.pai).equals(n.pai.chave)
+                    && chave.startsWith(n.pai.chave + "/")) {
                 chave = chaveFinal.get(n.pai) + chave.substring(n.pai.chave.length());
             }
+
             int vez = repeticoes.merge(chave, 1, Integer::sum);
             if (vez > 1) {
                 chave = chave + "#" + vez;
@@ -274,7 +376,7 @@ public final class EstruturaLegalParser {
             String texto = String.join("\n", n.linhas).strip();
             Marca marca = interpretarNotas(texto);
             String pai = n.pai == null ? null : chaveFinal.get(n.pai);
-            String caminho = n.pai == null ? n.identificador : caminhoDe(n.pai, nos) + " > " + n.identificador;
+            String caminho = n.pai == null ? n.identificador : caminhoDe(n.pai) + " > " + n.identificador;
             saida.add(new Dispositivo(n.tipo, n.identificador, chave, pai, caminho, i + 1, texto,
                     marca.situacao, marca.alteracao, marca.normaAlteradora));
         }
@@ -285,7 +387,7 @@ public final class EstruturaLegalParser {
         return new Resultado(List.copyOf(saida), List.copyOf(avisos));
     }
 
-    private static String caminhoDe(No n, List<No> nos) {
+    private static String caminhoDe(No n) {
         StringBuilder sb = new StringBuilder(n.identificador);
         for (No p = n.pai; p != null; p = p.pai) {
             sb.insert(0, p.identificador + " > ");
@@ -295,7 +397,6 @@ public final class EstruturaLegalParser {
 
     private record Marca(Situacao situacao, TipoAlteracao alteracao, String normaAlteradora) {}
 
-    /** A última nota efetiva do dispositivo vence (ex.: redação dada e depois revogado). */
     private static Marca interpretarNotas(String texto) {
         Matcher m = ANOTACAO.matcher(texto);
         TipoAlteracao alteracao = TipoAlteracao.NENHUMA;

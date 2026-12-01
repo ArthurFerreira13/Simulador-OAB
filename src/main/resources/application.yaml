@@ -99,11 +99,11 @@ app:
     consulta:
       min-rank: ${LEGISLACAO_CONSULTA_MIN_RANK:0.15}
     embedding:
-      habilitado: ${LEGISLACAO_EMBEDDING_HABILITADO:false}
-      perfil: ${LEGISLACAO_EMBEDDING_PERFIL:GEMINI}
+      habilitado: ${LEGISLACAO_EMBEDDING_HABILITADO:true}
+      perfil: ${LEGISLACAO_EMBEDDING_PERFIL:OLLAMA}
       modelo: ${LEGISLACAO_EMBEDDING_MODEL:}
       lote: ${LEGISLACAO_EMBEDDING_LOTE:32}
-      intervalo: ${LEGISLACAO_EMBEDDING_INTERVALO:PT5M}
+      intervalo: ${LEGISLACAO_EMBEDDING_INTERVALO:PT1M}
 
   tutor:
     cascata:

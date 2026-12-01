@@ -50,7 +50,8 @@ public class LegislacaoRepository {
                      data_ato, data_publicacao, indexar_no_tutor)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (chave_canonica) DO UPDATE
-                   SET epigrafe = EXCLUDED.epigrafe,
+                   SET epigrafe = CASE WHEN length(EXCLUDED.epigrafe) >= length(COALESCE(legislacao_norma.epigrafe, ''))
+                                       THEN EXCLUDED.epigrafe ELSE legislacao_norma.epigrafe END,
                        nome_curto = COALESCE(legislacao_norma.nome_curto, EXCLUDED.nome_curto),
                        ementa = COALESCE(EXCLUDED.ementa, legislacao_norma.ementa),
                        orgao = COALESCE(EXCLUDED.orgao, legislacao_norma.orgao),
@@ -213,16 +214,28 @@ public class LegislacaoRepository {
         return n == null ? 0 : n;
     }
 
-    /** Mapa chave lógica -> dispositivo existente, com a versão atual (se houver). */
+    /**
+     * Mapa chave lógica -> dispositivo existente, com a versão atual (se houver).
+     *
+     * <p>A versão máxima é calculada uma vez por norma (subquery agregada) em vez de uma
+     * subquery correlacionada por dispositivo — evita N+1 quando a norma tem milhares de dispositivos.
+     */
     public Map<String, DispositivoExistente> dispositivosDaNorma(UUID normaId) {
         Map<String, DispositivoExistente> mapa = new HashMap<>();
         jdbc.query("""
                 SELECT d.chave_logica, d.id, d.ordem, d.caminho, d.parent_id,
                        cur.id AS versao_atual_id, cur.hash_normalizado AS hash_atual, cur.situacao AS situacao_atual,
-                       COALESCE((SELECT max(x.versao) FROM legislacao_versao_dispositivo x
-                                  WHERE x.dispositivo_id = d.id), 0) AS ultima_versao
+                       COALESCE(mv.ultima, 0) AS ultima_versao
                   FROM legislacao_dispositivo d
-                  LEFT JOIN legislacao_versao_dispositivo cur ON cur.dispositivo_id = d.id AND cur.atual
+                  LEFT JOIN legislacao_versao_dispositivo cur
+                         ON cur.dispositivo_id = d.id AND cur.atual
+                  LEFT JOIN (
+                      SELECT v.dispositivo_id, max(v.versao) AS ultima
+                        FROM legislacao_versao_dispositivo v
+                        JOIN legislacao_dispositivo dd ON dd.id = v.dispositivo_id
+                       WHERE dd.norma_id = ?
+                       GROUP BY v.dispositivo_id
+                  ) mv ON mv.dispositivo_id = d.id
                  WHERE d.norma_id = ?
                 """, rs -> {
             mapa.put(rs.getString("chave_logica"), new DispositivoExistente(
@@ -234,7 +247,7 @@ public class LegislacaoRepository {
                     rs.getInt("ordem"),
                     rs.getString("caminho"),
                     rs.getObject("parent_id", UUID.class)));
-        }, normaId);
+        }, normaId, normaId);
         return mapa;
     }
 
@@ -368,13 +381,16 @@ public class LegislacaoRepository {
      * Busca textual com OR entre os lexemas da pergunta (a pergunta é linguagem natural; AND
      * zeraria os resultados). Só normas indexadas no tutor e não revogadas; só dispositivos de
      * conteúdo; rank normalizado (0 a 1).
+     *
+     * <p><b>Correção</b>: {@code unnest(to_tsvector(...))} não existe — {@code to_tsvector} devolve
+     * {@code tsvector}, não array. Usar {@code tsvector_to_array()} antes do {@code unnest()}.
      */
     public List<TrechoNormativo> buscaTextual(String pergunta, Long disciplinaId, UUID normaId, int limite,
                                               double minimoRank) {
         StringBuilder sql = new StringBuilder("""
                 WITH q AS (
                     SELECT to_tsquery('simple', string_agg(quote_literal(lexeme), ' | ')) AS tsq
-                      FROM unnest(to_tsvector('portuguese', ?))
+                      FROM unnest(tsvector_to_array(to_tsvector('portuguese', ?))) AS lexeme
                 )
                 SELECT v.id AS versao_id, COALESCE(n.nome_curto, n.epigrafe) AS norma, d.caminho, d.ordem,
                        v.texto_original, v.situacao, v.data_inicio_vigencia, v.data_fim_vigencia,
