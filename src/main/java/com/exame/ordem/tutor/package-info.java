@@ -3,6 +3,7 @@
         allowedDependencies = {
                 "usuarios", "usuarios::dto",
                 "questoes", "questoes::dto",
+                "legislacao", "legislacao::dto", // <--- ADICIONADO AQUI
                 "system"
         }
 )

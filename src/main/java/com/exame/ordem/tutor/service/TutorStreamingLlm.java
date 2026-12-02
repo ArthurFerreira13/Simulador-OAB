@@ -13,6 +13,9 @@ class TutorStreamingLlm {
     private static final String MSG_ERRO =
             "{\"mensagem\":\"Explicação extra indisponível, mas o gabarito acima está correto.\"}";
 
+    private static final String AVISO_IA =
+            "\n\n---\n⚠️ **Aviso:** Esta resposta foi gerada por Inteligência Artificial e pode conter imprecisões. Para conceitos críticos, confirme sempre nos materiais oficiais ou na legislação.";
+
     private final TutorAiAssistant aiAssistant;
     private final TutorCacheFacade cache;
 
@@ -27,7 +30,6 @@ class TutorStreamingLlm {
 
         aiAssistant.conversar(prompt)
                 .onPartialResponse(token -> {
-                    // Acumula SEMPRE: mesmo com o cliente fora, a resposta precisa saber se está completa.
                     cota.registrarToken();
                     acumulador.append(token);
                     if (!sessao.isEncerrada()) {
@@ -39,14 +41,18 @@ class TutorStreamingLlm {
                             ? response.tokenUsage().totalTokenCount() : 0;
                     cota.confirmarConsumo(tokens);
 
-                    // Só vai para os caches compartilhados uma resposta inteira e entregue ao aluno:
-                    // sessão ainda aberta (sem timeout/desconexão) e término natural do modelo.
                     FinishReason motivo = response.finishReason();
                     boolean terminouNormalmente = motivo == null || motivo == FinishReason.STOP;
                     boolean sessaoAberta = !sessao.isEncerrada();
-                    boolean cacheavel = terminouNormalmente && sessaoAberta;
 
-                    sessao.concluirComSucesso();   // o aluno não espera a gravação do cache
+                    // Envia o aviso de IA no final do stream
+                    if (sessaoAberta) {
+                        sessao.enviarEventoSilencioso("delta", AVISO_IA);
+                        acumulador.append(AVISO_IA);
+                    }
+
+                    boolean cacheavel = terminouNormalmente && sessaoAberta;
+                    sessao.concluirComSucesso();
 
                     if (cacheavel) {
                         cache.armazenar(chaveCache, mensagem, acumulador.toString(), questaoId);

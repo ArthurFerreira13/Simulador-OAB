@@ -7,13 +7,6 @@ import org.springframework.stereotype.Component;
 
 import java.time.Duration;
 
-/**
- * Resolve o acesso e os limites diários do tutor para um usuário.
- * Somente assinantes PAGO acessam o tutor; os limites numéricos seguem pendentes em D08.
- *
- * <p>O estado do usuário é consultado em outro módulo (banco) e muda raramente: fica 30 s em
- * cache para não custar uma consulta por mensagem. Mudança de plano vale em até 30 s.
- */
 @Component
 public class LimitesPolicy {
 
@@ -37,6 +30,7 @@ public class LimitesPolicy {
     }
 
     private Limites calcular(Long usuarioId) {
+        // Regra de produção restaurada: apenas PAGO tem acesso.
         return switch (politicaAcesso.estadoDe(usuarioId)) {
             case PAGO -> new Limites(LIMITE_PAGO_MSG, LIMITE_PAGO_TOKENS);
             case TRIAL, GRATUITO -> new Limites(0, 0);

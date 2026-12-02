@@ -1,6 +1,5 @@
 package com.exame.ordem.tutor.service;
 
-
 import com.exame.ordem.questoes.ia.RagProperties;
 import com.exame.ordem.questoes.ia.RagProviderResolver;
 import com.exame.ordem.tutor.TutorIaService;
@@ -11,6 +10,7 @@ import com.exame.ordem.tutor.dto.UsoTutorResumo;
 import com.exame.ordem.questoes.ia.AlternativaTutorDTO;
 import com.exame.ordem.questoes.ia.FonteRag;
 import com.exame.ordem.questoes.ia.TutorQuestaoRepository;
+import com.exame.ordem.tutor.dto.RespostaBotDto;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -20,17 +20,10 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.util.List;
 
-/**
- * Orquestra uma conversa do tutor. Ordem de proteção (do mais barato ao mais caro):
- * acesso do plano, existência da questão (cache), admissão de sessão (global e por usuário),
- * reserva atômica de cota. Só então abre o SSE e dispara o fluxo.
- */
 @Service
 public class TutorIaServiceImpl implements TutorIaService {
 
     private static final Logger log = LoggerFactory.getLogger(TutorIaServiceImpl.class);
-
-    /** Estimativa grosseira de tokens do prompt (português ~3 caracteres por token). */
     private static final int CARACTERES_POR_TOKEN = 3;
 
     private final RagProviderResolver ragResolver;
@@ -47,8 +40,8 @@ public class TutorIaServiceImpl implements TutorIaService {
     private final RagProperties ragProps;
     private final long sseTimeoutMillis;
     private final Clock clock;
+    private final DeterministicBotService bot;
 
-    // Package-private de propósito: recebe tipos package-private (o Spring injeta por reflexão).
     TutorIaServiceImpl(
             RagProviderResolver ragResolver,
             CotaTutorTransacionalService cotaService,
@@ -63,7 +56,8 @@ public class TutorIaServiceImpl implements TutorIaService {
             AdmissaoSessoes admissao,
             RagProperties ragProps,
             TutorProperties props,
-            Clock clock
+            Clock clock,
+            DeterministicBotService bot
     ) {
         this.ragResolver = ragResolver;
         this.cotaService = cotaService;
@@ -79,27 +73,24 @@ public class TutorIaServiceImpl implements TutorIaService {
         this.ragProps = ragProps;
         this.sseTimeoutMillis = props.sse().timeout().toMillis();
         this.clock = clock;
+        this.bot = bot;
     }
 
     @Override
     public SseEmitter conversar(Long usuarioId, Integer questaoId, String mensagem) {
         LocalDate hoje = LocalDate.now(clock);
 
-        // 1) Plano sem acesso: falha antes de tocar no banco de cota.
         var limites = limitesPolicy.para(usuarioId);
         if (limites.mensagens() <= 0 || limites.tokens() <= 0) {
             throw new TutorAcessoNegadoException("O tutor não está disponível no seu plano.");
         }
 
-        // 2) Questão inexistente (leitura em cache): não gasta reserva nem sessão.
-        if (questaoRepository.contextoDaQuestao(questaoId).isEmpty()) {
+        if (questaoId != null && questaoRepository.contextoDaQuestao(questaoId).isEmpty()) {
             throw new TutorQuestaoNaoEncontradaException("Questão não encontrada.");
         }
 
-        // 3) Admissão: capacidade global e streams simultâneos por usuário.
         var permissao = admissao.adquirir(usuarioId);
 
-        // 4) Reserva atômica da cota; se falhar, devolve a vaga de sessão.
         try {
             cotaService.reservar(usuarioId, hoje, limites.mensagens(), limites.tokens());
         } catch (RuntimeException e) {
@@ -111,7 +102,6 @@ public class TutorIaServiceImpl implements TutorIaService {
         var sessao = new SessaoSse(emitter);
         var cota = new CotaSessao(usuarioId, hoje, cotaSeguro, provedoresLlm.maxTokensResposta());
 
-        // liberar() é idempotente: completion, error e timeout podem se sobrepor.
         emitter.onCompletion(() -> {
             sessao.marcarEncerrada();
             permissao.liberar();
@@ -138,6 +128,37 @@ public class TutorIaServiceImpl implements TutorIaService {
     private void executarFluxoTutor(SessaoSse sessao, CotaSessao cota,
                                     Integer questaoId, String mensagem) {
         try {
+            // --- INÍCIO DA LÓGICA DO BOT ---
+            ResultadoBot resultadoBot = bot.tentarResolver(mensagem);
+
+            if (resultadoBot.status() == ResultadoBot.Status.RESOLVIDO) {
+                log.info("BOT resolveu a pergunta (confiança: {}). Economizando chamada de LLM.", resultadoBot.confianca());
+                cota.estornarUmaVez();
+
+                String respostaFormatada = formatarRespostaBotMarkdown(resultadoBot.respostaEstruturada());
+
+                sessao.comEmitter(em -> sseEventWriter.enviarMeta(em, List.of()));
+                sessao.enviarEvento("resposta", respostaFormatada);
+                sessao.concluirComSucesso();
+                return;
+            }
+            // --- FIM DA LÓGICA DO BOT ---
+
+            // CHAT LIVRE: sem questão, chama o LLM diretamente (sem RAG de questões)
+            if (questaoId == null) {
+                log.debug("Chat livre: chamando LLM para responder à pergunta.");
+
+                // Não chamamos o RAG de questões (que exige questaoId).
+                // Apenas chamamos o LLM com um prompt genérico.
+                String prompt = formatter.montarPromptLlmLivre(List.of(), mensagem);
+                String chave = formatter.gerarChaveCacheLivre(mensagem);
+
+                cota.definirEntradaEstimada(prompt.length() / CARACTERES_POR_TOKEN);
+                streamingLlm.iniciar(sessao, cota, prompt, chave, null, mensagem);
+                return;
+            }
+
+            // Se o BOT não resolveu e TEM questão, segue o fluxo normal (baseado em questão)
             var ctxOpt = questaoRepository.contextoDaQuestao(questaoId);
             if (ctxOpt.isEmpty()) {
                 cota.estornarUmaVez();
@@ -182,10 +203,6 @@ public class TutorIaServiceImpl implements TutorIaService {
         }
     }
 
-    /**
-     * Mesma regra de moderação do RAG, aplicada aos comentários da própria questão: comentário
-     * com status bloqueado (ex.: ERRADO, SUSPEITO) não é exibido nem enviado ao LLM.
-     */
     private List<AlternativaTutorDTO> aplicarModeracao(List<AlternativaTutorDTO> alternativas) {
         return alternativas.stream()
                 .map(a -> a.possuiComentario() && ragProps.isStatusBloqueado(a.comentarioStatus())
@@ -221,5 +238,49 @@ public class TutorIaServiceImpl implements TutorIaService {
                 limites.tokens(),
                 Math.max(0, limites.mensagens() - uso.mensagens())
         );
+    }
+
+    private String formatarRespostaBotMarkdown(RespostaBotDto dto) {
+        if (dto == null) return "⚖️ Resposta não disponível.";
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("### 📜 ").append(dto.nomeNorma()).append("\n");
+        sb.append("**").append(dto.referencia()).append("**\n\n");
+
+        if (dto.caminhoHierarquico() != null && !dto.caminhoHierarquico().equals(dto.referencia())) {
+            sb.append("*").append(dto.caminhoHierarquico()).append("*\n\n");
+        }
+
+        sb.append("---\n\n");
+
+        if (dto.textoCaput() != null && !dto.textoCaput().isBlank()) {
+            sb.append(dto.textoCaput()).append("\n\n");
+        }
+
+        for (RespostaBotDto.DispositivoDto d : dto.dispositivos()) {
+            if ("PARAGRAFO".equals(d.tipo())) {
+                sb.append("\n> **").append(d.identificador()).append("** ").append(d.texto()).append("\n\n");
+            } else if ("INCISO".equals(d.tipo())) {
+                sb.append("- **").append(d.identificador()).append("** ").append(d.texto()).append("\n");
+            } else if ("ALINEA".equals(d.tipo())) {
+                sb.append("    - **").append(d.identificador()).append("** ").append(d.texto()).append("\n");
+            }
+        }
+
+        sb.append("\n---\n\n");
+
+        if ("VIGENTE".equals(dto.statusVigencia())) {
+            sb.append("✅ **Status:** VIGENTE\n");
+        } else if ("NAO_VERIFICADO".equals(dto.statusVigencia())) {
+            sb.append("⚠️ **Aviso:** Vigência não verificada na fonte original.\n");
+        } else {
+            sb.append("⚠️ **Status:** ").append(dto.statusVigencia()).append("\n");
+        }
+
+        if (dto.fonteUrl() != null && !dto.fonteUrl().isBlank()) {
+            sb.append("\n🔗 [Fonte Oficial](").append(dto.fonteUrl()).append(")\n");
+        }
+
+        return sb.toString();
     }
 }
