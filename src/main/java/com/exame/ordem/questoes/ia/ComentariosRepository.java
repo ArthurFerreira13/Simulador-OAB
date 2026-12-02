@@ -1,6 +1,6 @@
-package com.exame.ordem.tutor.internal;
+package com.exame.ordem.questoes.ia;
 
-import com.exame.ordem.tutor.config.CacheConfig;
+import com.exame.ordem.system.cache.CacheConfig;
 import com.github.benmanes.caffeine.cache.Cache;
 import org.springframework.cache.CacheManager;
 import org.springframework.cache.annotation.Cacheable;

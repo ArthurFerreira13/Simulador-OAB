@@ -1,6 +1,5 @@
-package com.exame.ordem.tutor.config;
+package com.exame.ordem.questoes.ia;
 
-import com.exame.ordem.questoes.ia.ProvedorEmbedding;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
@@ -13,6 +12,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
+/**
+ * Ajustes da recuperação de comentários de questões (busca de semelhantes e
+ * moderação). Prefixo mantido em app.tutor.rag para preservar variáveis e
+ * profiles existentes. A escolha do provedor de embedding fica em
+ * {@link EmbeddingProvedorProperties}.
+ */
 @Validated
 @ConfigurationProperties("app.tutor.rag")
 public record RagProperties(
@@ -21,7 +26,6 @@ public record RagProperties(
         @DecimalMin("0.0") @DecimalMax("1.0") @DefaultValue("0.75") double minScoreGemini,
         @DecimalMin("0.0") @DecimalMax("1.0") @DefaultValue("0.70") double minScoreOllama,
         @DecimalMin("0.0") @DecimalMax("1.0") @DefaultValue("0.70") double minScoreFreellm,
-        @DefaultValue("true") boolean ollamaHabilitado,
         @DefaultValue({"ERRADO", "SUSPEITO"}) List<String> statusBloqueados,
         @Positive @DefaultValue("1200") int maxCaracteresPorFonte
 ) {

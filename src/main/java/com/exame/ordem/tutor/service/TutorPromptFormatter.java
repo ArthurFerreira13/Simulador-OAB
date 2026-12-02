@@ -1,9 +1,9 @@
 package com.exame.ordem.tutor.service;
 
 import com.exame.ordem.tutor.config.SemanticCacheProperties;
-import com.exame.ordem.tutor.internal.AlternativaTutorDTO;
-import com.exame.ordem.tutor.internal.FonteRag;
-import com.exame.ordem.tutor.internal.QuestaoContexto;
+import com.exame.ordem.questoes.ia.AlternativaTutorDTO;
+import com.exame.ordem.questoes.ia.FonteRag;
+import com.exame.ordem.questoes.ia.QuestaoContexto;
 import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;

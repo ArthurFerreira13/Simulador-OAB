@@ -1,5 +1,6 @@
 package com.exame.ordem.tutor.config;
 
+import com.exame.ordem.questoes.ia.RagProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Configuration;
 

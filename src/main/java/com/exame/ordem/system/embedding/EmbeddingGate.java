@@ -1,4 +1,4 @@
-package com.exame.ordem.tutor.service;
+package com.exame.ordem.system.embedding;
 
 import com.exame.ordem.tutor.config.TutorProperties;
 import org.springframework.stereotype.Component;

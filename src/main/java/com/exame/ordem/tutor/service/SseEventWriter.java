@@ -1,6 +1,6 @@
 package com.exame.ordem.tutor.service;
 
-import com.exame.ordem.tutor.internal.FonteRag;
+import com.exame.ordem.questoes.ia.FonteRag;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;

@@ -1,5 +1,7 @@
 package com.exame.ordem.tutor.service;
 
+import com.exame.ordem.system.embedding.EmbeddingDaPergunta;
+
 import java.util.regex.Pattern;
 
 /**

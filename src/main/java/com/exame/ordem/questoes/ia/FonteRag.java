@@ -1,4 +1,4 @@
-package com.exame.ordem.tutor.internal;
+package com.exame.ordem.questoes.ia;
 
 public record FonteRag(
         Long alternativaId,

@@ -1,8 +1,5 @@
-package com.exame.ordem.tutor.service;
+package com.exame.ordem.questoes.ia;
 
-import com.exame.ordem.tutor.config.RagProperties;
-import com.exame.ordem.tutor.internal.ComentariosRepository;
-import com.exame.ordem.tutor.internal.FonteRag;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;

@@ -1,6 +1,6 @@
 package com.exame.ordem.tutor.service;
 
-import com.exame.ordem.tutor.config.CacheConfig;
+import com.exame.ordem.system.cache.CacheConfig;
 import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
 import org.springframework.stereotype.Component;

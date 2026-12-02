@@ -1,6 +1,7 @@
 package com.exame.ordem.tutor.service;
 
-import com.exame.ordem.tutor.config.RagProperties;
+import com.exame.ordem.questoes.ia.EmbeddingProvedorProperties;
+import com.exame.ordem.system.embedding.EmbeddingDaPergunta;
 import com.exame.ordem.tutor.config.SemanticCacheProperties;
 import com.exame.ordem.questoes.ia.ProvedorEmbedding;
 import dev.langchain4j.data.embedding.Embedding;
@@ -52,7 +53,7 @@ public class SemanticCacheService {
 
     SemanticCacheService(JdbcTemplate jdbc,
                          SemanticCacheProperties props,
-                         RagProperties ragProps,
+                         EmbeddingProvedorProperties provedorProps,
                          @Qualifier("geminiEmbeddingModel")
                          ObjectProvider<EmbeddingModel> geminiProvider,
                          @Qualifier("ollamaEmbeddingModel")
@@ -62,7 +63,7 @@ public class SemanticCacheService {
         this.props = props;
         this.embeddings = embeddings;
 
-        if (ragProps.ollamaHabilitado()) {
+        if (provedorProps.ollamaHabilitado()) {
             this.embedder = ollamaModel;
             this.provedor = ProvedorEmbedding.OLLAMA;
         } else {

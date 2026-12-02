@@ -1,6 +1,6 @@
-package com.exame.ordem.tutor.internal;
+package com.exame.ordem.questoes.ia;
 
-import com.exame.ordem.tutor.config.CacheConfig;
+import com.exame.ordem.system.cache.CacheConfig;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;

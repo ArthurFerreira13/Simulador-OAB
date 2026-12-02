@@ -1,7 +1,8 @@
-package com.exame.ordem.tutor.service;
+package com.exame.ordem.system.embedding;
 
-import com.exame.ordem.tutor.config.CacheConfig;
+import com.exame.ordem.system.cache.CacheConfig;
 import com.exame.ordem.questoes.ia.ProvedorEmbedding;
+import com.exame.ordem.tutor.service.EmbeddingGate;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.model.embedding.EmbeddingModel;
 import org.springframework.cache.Cache;

@@ -1,10 +1,7 @@
-package com.exame.ordem.tutor.service;
+package com.exame.ordem.questoes.ia;
 
+import com.exame.ordem.system.embedding.EmbeddingDaPergunta;
 import com.exame.ordem.system.embedding.EmbeddingErrors;
-import com.exame.ordem.tutor.config.RagProperties;
-import com.exame.ordem.tutor.internal.ComentariosRepository;
-import com.exame.ordem.tutor.internal.FonteRag;
-import com.exame.ordem.questoes.ia.ProvedorEmbedding;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.model.embedding.EmbeddingModel;
@@ -45,10 +42,11 @@ public class RagProviderResolver {
             ComentariosRepository comentarios,
             ComentariosDaQuestaoService comentariosDaQuestao,
             RagProperties props,
+            EmbeddingProvedorProperties provedorProps,
             EmbeddingDaPergunta embeddings) {
 
         List<Par> configurados = new ArrayList<>(2);
-        if (props.ollamaHabilitado()) {
+        if (provedorProps.ollamaHabilitado()) {
             configurados.add(new Par(ProvedorEmbedding.OLLAMA, ollamaModel, ollamaStore));
         }
         EmbeddingModel geminiModel = geminiModelProvider.getIfAvailable();

@@ -1,15 +1,16 @@
 package com.exame.ordem.tutor.service;
 
 
+import com.exame.ordem.questoes.ia.RagProperties;
+import com.exame.ordem.questoes.ia.RagProviderResolver;
 import com.exame.ordem.tutor.TutorIaService;
 import com.exame.ordem.tutor.TutorQuestaoNaoEncontradaException;
 import com.exame.ordem.tutor.TutorAcessoNegadoException;
-import com.exame.ordem.tutor.config.RagProperties;
 import com.exame.ordem.tutor.config.TutorProperties;
 import com.exame.ordem.tutor.dto.UsoTutorResumo;
-import com.exame.ordem.tutor.internal.AlternativaTutorDTO;
-import com.exame.ordem.tutor.internal.FonteRag;
-import com.exame.ordem.tutor.internal.TutorQuestaoRepository;
+import com.exame.ordem.questoes.ia.AlternativaTutorDTO;
+import com.exame.ordem.questoes.ia.FonteRag;
+import com.exame.ordem.questoes.ia.TutorQuestaoRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
