@@ -2,7 +2,6 @@ package com.exame.ordem.system.embedding;
 
 import com.exame.ordem.system.cache.CacheConfig;
 import com.exame.ordem.questoes.ia.ProvedorEmbedding;
-import com.exame.ordem.tutor.service.EmbeddingGate;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.model.embedding.EmbeddingModel;
 import org.springframework.cache.Cache;
@@ -31,7 +30,7 @@ public class EmbeddingDaPergunta {
         this.gate = gate;
     }
 
-    Embedding obter(ProvedorEmbedding provedor, EmbeddingModel modelo, String pergunta) {
+    public Embedding obter(ProvedorEmbedding provedor, EmbeddingModel modelo, String pergunta) {
         if (cache == null) {
             return gerar(modelo, pergunta);
         }
@@ -54,7 +53,7 @@ public class EmbeddingDaPergunta {
         return gerado;
     }
 
-    static String normalizar(String s) {
+    public static String normalizar(String s) {
         if (s == null) return "";
         String semAcento = Normalizer.normalize(s, Normalizer.Form.NFD).replaceAll("\\p{M}+", "");
         return semAcento.toLowerCase(Locale.ROOT).replaceAll("[\\s\\p{Punct}]+", " ").trim();
