@@ -1,8 +1,6 @@
-package com.exame.ordem.tutor.service;
+package com.exame.ordem.questoes.ia;
 
 import com.exame.ordem.system.embedding.EmbeddingErrors;
-import com.exame.ordem.questoes.ia.ComentarioPendente;
-import com.exame.ordem.questoes.ia.ComentariosPendentesRepository;
 import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;

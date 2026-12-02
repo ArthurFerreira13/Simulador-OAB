@@ -1,5 +1,6 @@
 package com.exame.ordem.tutor.service;
 
+import com.exame.ordem.questoes.ia.RagProviderResolver;
 import com.exame.ordem.tutor.TutorIaService;
 import com.exame.ordem.tutor.TutorQuestaoNaoEncontradaException;
 import com.exame.ordem.tutor.TutorAcessoNegadoException;

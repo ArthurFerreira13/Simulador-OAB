@@ -20,7 +20,7 @@ import java.util.Locale;
  * também faz single-flight: perguntas iguais simultâneas geram uma só chamada ao provedor.
  */
 @Component
-class EmbeddingDaPergunta {
+public class EmbeddingDaPergunta {
 
     private final Cache cache;
     private final EmbeddingGate gate;

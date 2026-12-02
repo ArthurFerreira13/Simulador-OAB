@@ -1,6 +1,5 @@
 package com.exame.ordem.questoes.ia;
 
-import com.exame.ordem.tutor.service.EmbeddingIndexador;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.model.embedding.EmbeddingModel;
 import dev.langchain4j.model.google.genai.GoogleGenAiEmbeddingModel;
