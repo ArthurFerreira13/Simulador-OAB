@@ -18,4 +18,13 @@ public record ResultadoBot(
     public static ResultadoBot naoResolvido() {
         return new ResultadoBot(Status.NAO_RESOLVIDO, null, List.of(), 0.0);
     }
+
+    /**
+     * O BOT não respondeu sozinho, mas recuperou trechos que o LLM deve usar como base
+     * (busca textual, artigo truncado, mais de um artigo citado).
+     */
+    public static ResultadoBot naoResolvidoComFontes(List<TrechoNormativo> fontes) {
+        return new ResultadoBot(Status.NAO_RESOLVIDO, null,
+                fontes == null ? List.of() : List.copyOf(fontes), 0.0);
+    }
 }

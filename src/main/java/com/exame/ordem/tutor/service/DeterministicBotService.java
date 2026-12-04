@@ -1,4 +1,3 @@
-
 package com.exame.ordem.tutor.service;
 
 import com.exame.ordem.legislacao.LegislacaoConsulta;
@@ -12,565 +11,135 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
+/**
+ * BOT determinístico: roda SEMPRE antes do LLM.
+ *
+ * <p>Só responde (RESOLVIDO) quando a legislação publicada resolve uma referência exata
+ * (ex.: "art. 5º da CF") e o artigo veio completo. Em qualquer outro caso devolve
+ * NAO_RESOLVIDO e o chamador envia a pergunta ao LLM (com os trechos recuperados em
+ * {@code fontes()}, quando houver):
+ * <ul>
+ *   <li>sem base, sem trechos ou erro na consulta;</li>
+ *   <li>só busca textual (sem referência exata);</li>
+ *   <li>artigo truncado pelo limite de trechos (texto incompleto nunca é apresentado como lei);</li>
+ *   <li>mais de um artigo citado (a resposta estruturada é de um artigo só).</li>
+ * </ul>
+ */
 @Service
 public class DeterministicBotService {
 
-    private static final Logger log =
-            LoggerFactory.getLogger(DeterministicBotService.class);
+    private static final Logger log = LoggerFactory.getLogger(DeterministicBotService.class);
 
+    /** Máximo aceito por {@link ContextoConsultaLegislacao} (1 a 20). */
     private static final int LIMITE_TRECHOS = 20;
-
-    /*
-     * Identifica referências explícitas a artigos.
-     *
-     * Exemplos:
-     * art. 5º
-     * artigo 121
-     * art. 121-A
-     */
-    private static final Pattern PADRAO_ARTIGO = Pattern.compile(
-            "(?iu)\\b(?:art\\.?|artigo)\\s*\\d+(?:\\s*[-–]\\s*[a-z])?\\b"
-    );
-
-    /*
-     * Identifica pedidos de transcrição ou consulta literal.
-     *
-     * Exemplos:
-     * - Transcreva o art. 5º da Constituição.
-     * - Qual o texto do artigo 121 do Código Penal?
-     * - O que diz o art. 37 da Constituição?
-     *
-     * Uma pergunta que pede explicação não será respondida
-     * automaticamente pelo BOT.
-     */
-    private static final Pattern PEDIDO_TRANSCRICAO = Pattern.compile(
-            "(?isu)^"
-                    + "(?=.*\\b(?:art\\.?|artigo)\\s*\\d+\\b)"
-                    + "(?=.*\\b(?:"
-                    + "transcreva(?:\\s+literalmente)?"
-                    + "|transcrever(?:\\s+literalmente)?"
-                    + "|texto(?:\\s+integral)?"
-                    + "|teor"
-                    + "|redação"
-                    + "|conteúdo literal"
-                    + "|o que diz"
-                    + "|o que dispõe"
-                    + "|qual o texto"
-                    + ")\\b)"
-                    + ".*$"
-    );
-
-    /*
-     * Identifica o número do artigo em referências normativas.
-     */
-    private static final Pattern NUMERO_ARTIGO = Pattern.compile(
-            "(?iu)\\bart(?:igo)?\\.?\\s*(\\d+(?:\\s*[-–]\\s*[a-z])?)"
-    );
-
-    /*
-     * Estrutura de parágrafo:
-     *
-     * § 1º O texto...
-     * § único O texto...
-     */
-    private static final Pattern PADRAO_PARAGRAFO = Pattern.compile(
-            "(?iu)^§\\s*(\\d+(?:º|°)?|único)\\s*(?:[-–:]\\s*)?(.*)$"
-    );
-
-    /*
-     * Estrutura alternativa de parágrafo único:
-     *
-     * Parágrafo único. O texto...
-     */
-    private static final Pattern PADRAO_PARAGRAFO_UNICO = Pattern.compile(
-            "(?iu)^parágrafo\\s+único\\s*[.\\-–:]?\\s*(.*)$"
-    );
-
-    /*
-     * Incisos:
-     *
-     * I - texto
-     * IV - texto
-     */
-    private static final Pattern PADRAO_INCISO = Pattern.compile(
-            "^([IVXLCDM]+)\\s*[-–]\\s*(.*)$",
-            Pattern.CASE_INSENSITIVE
-    );
-
-    /*
-     * Alíneas:
-     *
-     * a) texto
-     * b) texto
-     */
-    private static final Pattern PADRAO_ALINEA = Pattern.compile(
-            "^([a-z])\\)\\s*(.*)$",
-            Pattern.CASE_INSENSITIVE
-    );
 
     private final LegislacaoConsulta legislacaoConsulta;
 
     DeterministicBotService(LegislacaoConsulta legislacaoConsulta) {
-        this.legislacaoConsulta = Objects.requireNonNull(
-                legislacaoConsulta,
-                "LegislacaoConsulta não pode ser nulo"
-        );
+        this.legislacaoConsulta = legislacaoConsulta;
     }
 
-    // =========================================================
-    // CONSULTA PRINCIPAL
-    // =========================================================
-
-    /**
-     * Consulta a base de legislação para perguntas livres.
-     *
-     * Comportamento:
-     *
-     * 1. Pergunta conceitual:
-     *    Recupera trechos legislativos e encaminha ao LLM.
-     *
-     * 2. Pergunta sobre artigo:
-     *    Recupera o dispositivo e encaminha ao LLM para explicação.
-     *
-     * 3. Pedido de transcrição literal:
-     *    Responde diretamente somente com correspondência exata
-     *    e vigência verificada.
-     *
-     * 4. Sem base suficiente:
-     *    Retorna sem fontes para que o LLM informe a limitação.
-     */
     public ResultadoBot tentarResolver(String pergunta) {
-
         if (pergunta == null || pergunta.isBlank()) {
             return ResultadoBot.naoResolvido();
         }
 
-        String perguntaTratada = pergunta.trim();
-
-        if (perguntaTratada.length() > 1000) {
-            log.warn(
-                    "Consulta legislativa ignorada: mensagem excede 1000 caracteres."
-            );
-
-            return ResultadoBot.naoResolvido();
-        }
-
-        log.debug(
-                "Iniciando consulta legislativa do Tutor."
-        );
-
-        final ResultadoLegislacao resultado;
+        log.debug("BOT tentando resolver pergunta: {}", pergunta);
 
         try {
+            // Dentro do try: pergunta > 1000 caracteres lança IllegalArgumentException e deve cair no LLM.
+            var contexto = new ContextoConsultaLegislacao(pergunta, null, LIMITE_TRECHOS, null);
+            ResultadoLegislacao resultado = legislacaoConsulta.buscar(contexto);
 
-            ContextoConsultaLegislacao contexto =
-                    new ContextoConsultaLegislacao(
-                            perguntaTratada,
-                            null,
-                            LIMITE_TRECHOS,
-                            null
-                    );
+            if (!resultado.baseSuficiente() || resultado.trechos().isEmpty()) {
+                log.debug("BOT sem base suficiente. Encaminhando ao LLM.");
+                return ResultadoBot.naoResolvido();
+            }
 
-            resultado = legislacaoConsulta.buscar(contexto);
+            // A consulta pode anexar trechos de busca textual depois dos exatos: só os exatos entram.
+            List<TrechoNormativo> exatos = resultado.trechos().stream()
+                    .filter(TrechoNormativo::exato)
+                    .toList();
+
+            // Nos três casos abaixo o BOT não responde, mas entrega os trechos ao LLM como base.
+            if (exatos.isEmpty()) {
+                log.debug("BOT sem resolução exata de referência. Encaminhando ao LLM com {} fonte(s).",
+                        resultado.trechos().size());
+                return ResultadoBot.naoResolvidoComFontes(resultado.trechos());
+            }
+
+            if (foiTruncado(exatos, resultado.aviso())) {
+                log.debug("BOT: artigo truncado pelo limite de trechos. Encaminhando ao LLM com as fontes.");
+                return ResultadoBot.naoResolvidoComFontes(resultado.trechos());
+            }
+
+            if (citaMaisDeUmArtigo(exatos)) {
+                log.debug("BOT: mais de um artigo citado. Encaminhando ao LLM com as fontes.");
+                return ResultadoBot.naoResolvidoComFontes(resultado.trechos());
+            }
+
+            RespostaBotDto resposta = montarRespostaEstruturada(exatos);
+            return new ResultadoBot(ResultadoBot.Status.RESOLVIDO, resposta, exatos, 1.0);
 
         } catch (Exception e) {
-
-            log.warn(
-                    "Erro na consulta legislativa do Tutor: {}",
-                    e.getMessage()
-            );
-
+            log.warn("Erro no BOT determinístico ao buscar legislação: {}", e.getMessage());
             return ResultadoBot.naoResolvido();
         }
-
-        if (resultado == null
-                || !resultado.baseSuficiente()
-                || resultado.trechos().isEmpty()) {
-
-            log.debug(
-                    "Consulta legislativa sem base suficiente. Aviso: {}",
-                    resultado == null
-                            ? "Resultado não disponível"
-                            : resultado.aviso()
-            );
-
-            return ResultadoBot.naoResolvido();
-        }
-
-        List<TrechoNormativo> fontes = resultado.trechos();
-
-        /*
-         * A partir daqui, os trechos recuperados podem ser usados
-         * pelo TutorPromptFormatter para fundamentar a resposta do LLM.
-         */
-
-        boolean possuiReferenciaArtigo =
-                PADRAO_ARTIGO.matcher(perguntaTratada).find();
-
-        /*
-         * PERGUNTA CONCEITUAL
-         *
-         * Exemplo:
-         * "Explique o princípio da legalidade."
-         *
-         * O BOT não responde sozinho.
-         * Retorna as fontes legislativas ao LLM.
-         */
-        if (!possuiReferenciaArtigo) {
-
-            log.debug(
-                    "Pergunta conceitual: {} fontes legislativas recuperadas.",
-                    fontes.size()
-            );
-
-            return naoResolvidoComFontes(fontes);
-        }
-
-        /*
-         * PERGUNTA SOBRE ARTIGO
-         *
-         * Exemplo:
-         * "Explique o art. 5º da Constituição."
-         *
-         * Não é uma solicitação de transcrição.
-         * O LLM deve explicar o dispositivo.
-         */
-        if (!PEDIDO_TRANSCRICAO.matcher(perguntaTratada).matches()) {
-
-            log.debug(
-                    "Pergunta sobre dispositivo legal encaminhada ao LLM."
-            );
-
-            return naoResolvidoComFontes(fontes);
-        }
-
-        /*
-         * TRANSCRIÇÃO DIRETA
-         *
-         * Exige:
-         * - Dispositivo com correspondência exata.
-         * - Vigência verificada.
-         * - Situação identificada como vigente.
-         */
-        TrechoNormativo principal = fontes.stream()
-                .filter(TrechoNormativo::exato)
-                .filter(DeterministicBotService::vigenciaVerificada)
-                .findFirst()
-                .orElse(null);
-
-        if (principal == null) {
-
-            log.debug(
-                    "Transcrição direta não permitida: "
-                            + "não foi encontrada correspondência exata vigente."
-            );
-
-            return naoResolvidoComFontes(fontes);
-        }
-
-        /*
-         * Evita misturar dispositivos de artigos diferentes
-         * na transcrição automática.
-         */
-        List<TrechoNormativo> trechosDoArtigo =
-                filtrarTrechosDoMesmoArtigo(principal, fontes);
-
-        RespostaBotDto resposta;
-
-        try {
-
-            resposta = montarRespostaEstruturada(
-                    principal,
-                    trechosDoArtigo
-            );
-
-        } catch (RuntimeException e) {
-
-            log.warn(
-                    "Erro ao estruturar o dispositivo legislativo: {}",
-                    e.getMessage()
-            );
-
-            return naoResolvidoComFontes(fontes);
-        }
-
-        if (resposta == null) {
-            return naoResolvidoComFontes(fontes);
-        }
-
-        log.info(
-                "BOT determinístico respondeu a uma solicitação "
-                        + "de transcrição legislativa com correspondência exata."
-        );
-
-        return new ResultadoBot(
-                ResultadoBot.Status.RESOLVIDO,
-                resposta,
-                fontes,
-                1.0
-        );
     }
 
-    // =========================================================
-    // RETORNO COM FONTES PARA O LLM
-    // =========================================================
-
-    private ResultadoBot naoResolvidoComFontes(
-            List<TrechoNormativo> fontes
-    ) {
-
-        return new ResultadoBot(
-                ResultadoBot.Status.NAO_RESOLVIDO,
-                null,
-                fontes,
-                0.0
-        );
+    /** Atingiu o teto de trechos exatos, ou a consulta avisou que limitou o resultado. */
+    private static boolean foiTruncado(List<TrechoNormativo> exatos, String aviso) {
+        return exatos.size() >= LIMITE_TRECHOS
+                || (aviso != null && aviso.contains("Resultado limitado"));
     }
 
-    // =========================================================
-    // FILTRO DE DISPOSITIVOS DO MESMO ARTIGO
-    // =========================================================
-
-    private List<TrechoNormativo> filtrarTrechosDoMesmoArtigo(
-            TrechoNormativo principal,
-            List<TrechoNormativo> fontes
-    ) {
-
-        String numeroPrincipal = extrairNumeroArtigo(
-                principal.referencia()
-        );
-
-        if (numeroPrincipal == null) {
-            numeroPrincipal = extrairNumeroArtigo(
-                    principal.caminhoHierarquico()
-            );
-        }
-
-        /*
-         * Se não conseguirmos identificar o artigo na referência,
-         * não misturamos outros trechos na transcrição.
-         */
-        if (numeroPrincipal == null) {
-            return List.of(principal);
-        }
-
-        final String numeroReferencia = numeroPrincipal;
-
-        List<TrechoNormativo> filtrados = fontes.stream()
-                .filter(Objects::nonNull)
-                .filter(t -> numeroReferencia.equals(
-                        extrairNumeroArtigo(t.referencia()) != null
-                                ? extrairNumeroArtigo(t.referencia())
-                                : extrairNumeroArtigo(t.caminhoHierarquico())
-                ))
-                .toList();
-
-        return filtrados.isEmpty()
-                ? List.of(principal)
-                : filtrados;
+    /** "Art. 5º, XI" -> raiz "Art. 5º". Mais de uma raiz distinta = mais de um artigo. */
+    private static boolean citaMaisDeUmArtigo(List<TrechoNormativo> exatos) {
+        return exatos.stream()
+                .map(t -> t.referencia() == null ? "" : t.referencia().split(",")[0].trim())
+                .filter(r -> !r.isEmpty())
+                .distinct()
+                .count() > 1;
     }
 
-    private static String extrairNumeroArtigo(String referencia) {
+    private RespostaBotDto montarRespostaEstruturada(List<TrechoNormativo> trechos) {
+        TrechoNormativo principal = trechos.get(0);
+        StringBuilder caput = new StringBuilder();
+        List<RespostaBotDto.DispositivoDto> dispositivos = new ArrayList<>();
 
-        if (referencia == null || referencia.isBlank()) {
-            return null;
-        }
+        for (TrechoNormativo t : trechos) {
+            if (t.texto() == null || t.texto().isBlank()) continue;
 
-        Matcher matcher = NUMERO_ARTIGO.matcher(referencia);
+            String texto = t.texto().trim();
 
-        if (!matcher.find()) {
-            return null;
-        }
-
-        return matcher.group(1)
-                .replaceAll("\\s+", "")
-                .replace('–', '-')
-                .toUpperCase();
-    }
-
-    // =========================================================
-    // MONTAGEM DA RESPOSTA DETERMINÍSTICA
-    // =========================================================
-
-    private RespostaBotDto montarRespostaEstruturada(
-            TrechoNormativo principal,
-            List<TrechoNormativo> trechos
-    ) {
-
-        if (principal == null || trechos == null || trechos.isEmpty()) {
-            return null;
-        }
-
-        StringBuilder textoCaput = new StringBuilder();
-
-        List<RespostaBotDto.DispositivoDto> dispositivos =
-                new ArrayList<>();
-
-        for (TrechoNormativo trecho : trechos) {
-
-            if (trecho == null
-                    || trecho.texto() == null
-                    || trecho.texto().isBlank()) {
-                continue;
+            if (texto.startsWith("§")) {
+                int espaco = texto.indexOf(' ');
+                if (espaco > 0) {
+                    dispositivos.add(new RespostaBotDto.DispositivoDto("PARAGRAFO",
+                            texto.substring(0, espaco), texto.substring(espaco + 1)));
+                }
+            } else if (texto.matches("^[IVXLCDM]+\\s*-.*")) {
+                int hifen = texto.indexOf('-');
+                dispositivos.add(new RespostaBotDto.DispositivoDto("INCISO",
+                        texto.substring(0, hifen).trim(), texto.substring(hifen + 1).trim()));
+            } else if (texto.matches("^[a-z]\\)\\s*.*")) {
+                int parenteses = texto.indexOf(')');
+                dispositivos.add(new RespostaBotDto.DispositivoDto("ALINEA",
+                        texto.substring(0, parenteses + 1).trim(), texto.substring(parenteses + 1).trim()));
+            } else {
+                if (!caput.isEmpty()) caput.append('\n');
+                caput.append(texto);
             }
-
-            String texto = trecho.texto().trim();
-
-            /*
-             * PARÁGRAFO NUMERADO
-             *
-             * Exemplo:
-             * § 1º O texto...
-             */
-            Matcher paragrafo = PADRAO_PARAGRAFO.matcher(texto);
-
-            if (paragrafo.matches()) {
-
-                adicionarDispositivo(
-                        dispositivos,
-                        "PARAGRAFO",
-                        "§ " + paragrafo.group(1),
-                        paragrafo.group(2)
-                );
-
-                continue;
-            }
-
-            /*
-             * PARÁGRAFO ÚNICO
-             *
-             * Exemplo:
-             * Parágrafo único. O texto...
-             */
-            Matcher paragrafoUnico =
-                    PADRAO_PARAGRAFO_UNICO.matcher(texto);
-
-            if (paragrafoUnico.matches()) {
-
-                adicionarDispositivo(
-                        dispositivos,
-                        "PARAGRAFO",
-                        "Parágrafo único",
-                        paragrafoUnico.group(1)
-                );
-
-                continue;
-            }
-
-            /*
-             * INCISOS
-             */
-            Matcher inciso = PADRAO_INCISO.matcher(texto);
-
-            if (inciso.matches()) {
-
-                adicionarDispositivo(
-                        dispositivos,
-                        "INCISO",
-                        inciso.group(1).toUpperCase(),
-                        inciso.group(2)
-                );
-
-                continue;
-            }
-
-            /*
-             * ALÍNEAS
-             */
-            Matcher alinea = PADRAO_ALINEA.matcher(texto);
-
-            if (alinea.matches()) {
-
-                adicionarDispositivo(
-                        dispositivos,
-                        "ALINEA",
-                        alinea.group(1).toLowerCase() + ")",
-                        alinea.group(2)
-                );
-
-                continue;
-            }
-
-            /*
-             * CAPUT OU TEXTO PRINCIPAL.
-             *
-             * Não descartamos textos que não se enquadrem
-             * na estrutura de parágrafo, inciso ou alínea.
-             */
-            adicionarCaput(textoCaput, texto);
         }
-
-        if (textoCaput.isEmpty() && dispositivos.isEmpty()) {
-            return null;
-        }
-
-        String statusVigencia =
-                vigenciaVerificada(principal)
-                        ? principal.situacao().name()
-                        : "NAO_VERIFICADO";
 
         return new RespostaBotDto(
                 principal.nomeNorma(),
                 principal.referencia(),
                 principal.caminhoHierarquico(),
-                textoCaput.toString(),
-                List.copyOf(dispositivos),
-                statusVigencia,
-                principal.fonteUrl()
-        );
-    }
-
-    private static void adicionarDispositivo(
-            List<RespostaBotDto.DispositivoDto> dispositivos,
-            String tipo,
-            String identificador,
-            String texto
-    ) {
-
-        if (texto == null || texto.isBlank()) {
-            return;
-        }
-
-        dispositivos.add(
-                new RespostaBotDto.DispositivoDto(
-                        tipo,
-                        identificador,
-                        texto.trim()
-                )
-        );
-    }
-
-    private static void adicionarCaput(
-            StringBuilder caput,
-            String texto
-    ) {
-
-        if (texto == null || texto.isBlank()) {
-            return;
-        }
-
-        if (!caput.isEmpty()) {
-            caput.append('\n');
-        }
-
-        caput.append(texto);
-    }
-
-    // =========================================================
-    // VALIDAÇÃO DE VIGÊNCIA
-    // =========================================================
-
-    private static boolean vigenciaVerificada(
-            TrechoNormativo trecho
-    ) {
-
-        return trecho != null
-                && trecho.situacao() != null
-                && trecho.situacao().verificada()
-                && "VIGENTE".equals(trecho.situacao().name());
+                caput.toString(),
+                dispositivos,
+                principal.situacao().verificada() ? principal.situacao().name() : "NAO_VERIFICADO",
+                principal.fonteUrl());
     }
 }
