@@ -10,9 +10,7 @@ import java.time.Duration;
 @Component
 public class LimitesPolicy {
 
-    @Deprecated(forRemoval = false, since = "D08-pendente")
     public static final int LIMITE_PAGO_MSG = 200;
-    @Deprecated(forRemoval = false, since = "D08-pendente")
     public static final long LIMITE_PAGO_TOKENS = 300_000L;
 
     private final PoliticaAcessoService politicaAcesso;
@@ -30,10 +28,10 @@ public class LimitesPolicy {
     }
 
     private Limites calcular(Long usuarioId) {
-        // Regra de produção restaurada: apenas PAGO tem acesso.
         return switch (politicaAcesso.estadoDe(usuarioId)) {
             case PAGO -> new Limites(LIMITE_PAGO_MSG, LIMITE_PAGO_TOKENS);
-            case TRIAL, GRATUITO -> new Limites(0, 0);
+            // COTA LIBERADA PARA TESTES (TRIAL E GRATUITO)
+            case TRIAL, GRATUITO -> new Limites(Integer.MAX_VALUE, Long.MAX_VALUE);
         };
     }
 
