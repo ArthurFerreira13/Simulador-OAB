@@ -19,10 +19,3 @@ Esta pasta contém o desenho alinhado ao projeto real extraído de `ordem.rar`.
 4. Criar as interfaces públicas nomeadas antes de permitir que novos módulos consumam serviços internos.
 5. Substituir credenciais em query string e corpo de endpoints operacionais por JWT antes de expor a API publicamente.
 6. Gerar clientes ou documentação interativa a partir de `api/openapi.yaml`, mantendo o contrato versionado.
-
-## Divergências importantes encontradas
-
-O blueprint inicial usava UUID e nomes de tabelas no singular. O projeto real usa IDs `BIGINT`/`INTEGER` e tabelas legadas no plural. Os artefatos desta pasta foram corrigidos para respeitar o estado real. A migração V10 adiciona apenas extensões e não recria o núcleo existente.
-
-- [`docs/03-arquitetura-mobile.md`](docs/03-arquitetura-mobile.md): plataforma Expo/React Native, autenticação, offline, sincronização, push e critérios de aceite.
-- [`docs/04-auditoria-estado-atual.md`](docs/04-auditoria-estado-atual.md): comparação do `ordem.rar` atual com a arquitetura e plano de integração mobile.
