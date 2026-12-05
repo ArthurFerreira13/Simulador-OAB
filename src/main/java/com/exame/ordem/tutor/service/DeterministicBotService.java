@@ -2,7 +2,9 @@ package com.exame.ordem.tutor.service;
 
 import com.exame.ordem.legislacao.LegislacaoConsulta;
 import com.exame.ordem.legislacao.dto.ContextoConsultaLegislacao;
+import com.exame.ordem.legislacao.dto.MotivoFalha;
 import com.exame.ordem.legislacao.dto.ResultadoLegislacao;
+import com.exame.ordem.legislacao.dto.SituacaoVigencia;
 import com.exame.ordem.legislacao.dto.TrechoNormativo;
 import com.exame.ordem.tutor.dto.RespostaBotDto;
 import org.slf4j.Logger;
@@ -11,6 +13,8 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * BOT determinístico: roda SEMPRE antes do LLM.
@@ -20,10 +24,16 @@ import java.util.List;
  * NAO_RESOLVIDO e o chamador envia a pergunta ao LLM (com os trechos recuperados em
  * {@code fontes()}, quando houver):
  * <ul>
- *   <li>sem base, sem trechos ou erro na consulta;</li>
+ *   <li>sem base e sem trechos, ou erro na consulta (nada a entregar ao LLM);</li>
+ *   <li>base fraca ({@code EVIDENCIA_FRACA}) ou só trechos não vigentes
+ *       ({@code SOMENTE_NAO_VIGENTES}): os trechos seguem ao LLM como contexto, com a situação de
+ *       cada um, e nunca como resposta pronta;</li>
  *   <li>só busca textual (sem referência exata);</li>
  *   <li>artigo truncado pelo limite de trechos (texto incompleto nunca é apresentado como lei);</li>
- *   <li>mais de um artigo citado (a resposta estruturada é de um artigo só).</li>
+ *   <li>artigo citado sem texto na base (a resposta estruturada ficaria sem parte do que foi pedido);</li>
+ *   <li>algum trecho exato REVOGADO/VETADO (a resposta estruturada só traz texto vigente);</li>
+ *   <li>mais de um artigo citado, mesmo que em normas diferentes (a resposta estruturada é de um
+ *       artigo só).</li>
  * </ul>
  */
 @Service
@@ -33,6 +43,21 @@ public class DeterministicBotService {
 
     /** Máximo aceito por {@link ContextoConsultaLegislacao} (1 a 20). */
     private static final int LIMITE_TRECHOS = 20;
+
+    // DOTALL: o texto vindo do Planalto pode ter quebra de linha no meio do dispositivo.
+    /** "§ 1º texto", "§ 2º-A texto", "Parágrafo único. texto". Grupo 1 = rótulo, grupo 2 = texto. */
+    private static final Pattern PARAGRAFO = Pattern.compile(
+            "^(§\\s*\\d+[ºo°]?(?:\\s*-\\s*[A-Z])?|Parágrafo único)\\.?\\s*[-–—]?\\s*(.*)$", Pattern.DOTALL);
+
+    /** "VII - texto", "VII-A - texto". Grupo 1 = numeral, grupo 2 = texto. */
+    private static final Pattern INCISO = Pattern.compile(
+            "^([IVXLCDM]+(?:\\s*-\\s*[A-Z])?)\\s*[-–—]\\s*(.*)$", Pattern.DOTALL);
+
+    /** "a) texto". Grupo 1 = rótulo com parêntese, grupo 2 = texto. */
+    private static final Pattern ALINEA = Pattern.compile("^([a-z]\\))\\s*(.*)$", Pattern.DOTALL);
+
+    /** "Art. 4o" (formato do Planalto) no início do texto: o "o" vira "º". */
+    private static final Pattern ART_ORDINAL_O = Pattern.compile("^(Art\\.\\s*\\d+(?:\\s*-\\s*[A-Z])?)o\\b");
 
     private final LegislacaoConsulta legislacaoConsulta;
 
@@ -49,12 +74,11 @@ public class DeterministicBotService {
 
         try {
             // Dentro do try: pergunta > 1000 caracteres lança IllegalArgumentException e deve cair no LLM.
-            var contexto = new ContextoConsultaLegislacao(pergunta, null, LIMITE_TRECHOS, null);
+            var contexto = new ContextoConsultaLegislacao(pergunta, null, LIMITE_TRECHOS);
             ResultadoLegislacao resultado = legislacaoConsulta.buscar(contexto);
 
             if (!resultado.baseSuficiente() || resultado.trechos().isEmpty()) {
-                log.debug("BOT sem base suficiente. Encaminhando ao LLM.");
-                return ResultadoBot.naoResolvido();
+                return semBase(resultado);
             }
 
             // A consulta pode anexar trechos de busca textual depois dos exatos: só os exatos entram.
@@ -62,7 +86,7 @@ public class DeterministicBotService {
                     .filter(TrechoNormativo::exato)
                     .toList();
 
-            // Nos três casos abaixo o BOT não responde, mas entrega os trechos ao LLM como base.
+            // Nos casos abaixo o BOT não responde, mas entrega os trechos ao LLM como base.
             if (exatos.isEmpty()) {
                 log.debug("BOT sem resolução exata de referência. Encaminhando ao LLM com {} fonte(s).",
                         resultado.trechos().size());
@@ -71,6 +95,16 @@ public class DeterministicBotService {
 
             if (foiTruncado(exatos, resultado.aviso())) {
                 log.debug("BOT: artigo truncado pelo limite de trechos. Encaminhando ao LLM com as fontes.");
+                return ResultadoBot.naoResolvidoComFontes(resultado.trechos());
+            }
+
+            if (citouArtigoSemTexto(resultado.aviso())) {
+                log.debug("BOT: artigo citado sem texto na base. Encaminhando ao LLM com as fontes.");
+                return ResultadoBot.naoResolvidoComFontes(resultado.trechos());
+            }
+
+            if (exatos.stream().anyMatch(DeterministicBotService::naoVigente)) {
+                log.debug("BOT: trecho exato não vigente (revogado/vetado). Encaminhando ao LLM com as fontes.");
                 return ResultadoBot.naoResolvidoComFontes(resultado.trechos());
             }
 
@@ -88,17 +122,44 @@ public class DeterministicBotService {
         }
     }
 
+    /**
+     * Sem base suficiente. Com contexto útil (base fraca ou só não vigentes) os trechos vão ao LLM,
+     * que os recebe com a situação de cada um; nos demais motivos não há o que entregar.
+     */
+    private static ResultadoBot semBase(ResultadoLegislacao resultado) {
+        MotivoFalha motivo = resultado.motivoFalha();
+        boolean contextoUtil = !resultado.trechos().isEmpty()
+                && (motivo == MotivoFalha.SOMENTE_NAO_VIGENTES || motivo == MotivoFalha.EVIDENCIA_FRACA);
+        log.debug("BOT sem base suficiente ({}). Encaminhando ao LLM{}.", motivo,
+                contextoUtil ? " com " + resultado.trechos().size() + " trecho(s) de contexto" : "");
+        return contextoUtil ? ResultadoBot.naoResolvidoComFontes(resultado.trechos())
+                : ResultadoBot.naoResolvido();
+    }
+
+    /** Situação verificada e diferente de VIGENTE. UNKNOWN não entra: segue como "NAO_VERIFICADO". */
+    private static boolean naoVigente(TrechoNormativo t) {
+        return t.situacao().verificada() && t.situacao() != SituacaoVigencia.VIGENTE;
+    }
+
     /** Atingiu o teto de trechos exatos, ou a consulta avisou que limitou o resultado. */
     private static boolean foiTruncado(List<TrechoNormativo> exatos, String aviso) {
         return exatos.size() >= LIMITE_TRECHOS
-                || (aviso != null && aviso.contains("Resultado limitado"));
+                || (aviso != null && aviso.contains(ResultadoLegislacao.AVISO_RESULTADO_LIMITADO));
     }
 
-    /** "Art. 5º, XI" -> raiz "Art. 5º". Mais de uma raiz distinta = mais de um artigo. */
+    /** A consulta avisou que algum artigo citado não tem texto na base. */
+    private static boolean citouArtigoSemTexto(String aviso) {
+        return aviso != null && aviso.contains(ResultadoLegislacao.AVISO_ARTIGO_SEM_TEXTO);
+    }
+
+    /**
+     * "Art. 5º, XI" -> raiz "Art. 5º". A raiz é considerada junto com a norma: "art. 5º da CF" e
+     * "art. 5º do CP" são dois artigos, mesmo com a mesma numeração.
+     */
     private static boolean citaMaisDeUmArtigo(List<TrechoNormativo> exatos) {
         return exatos.stream()
-                .map(t -> t.referencia() == null ? "" : t.referencia().split(",")[0].trim())
-                .filter(r -> !r.isEmpty())
+                .filter(t -> t.referencia() != null && !t.referencia().isBlank())
+                .map(t -> t.nomeNorma() + "|" + t.referencia().split(",")[0].trim())
                 .distinct()
                 .count() > 1;
     }
@@ -111,25 +172,25 @@ public class DeterministicBotService {
         for (TrechoNormativo t : trechos) {
             if (t.texto() == null || t.texto().isBlank()) continue;
 
-            String texto = t.texto().trim();
+            // Quebras de linha do Planalto no meio da frase viram espaço.
+            String texto = t.texto().trim().replaceAll("\\s+", " ");
 
-            if (texto.startsWith("§")) {
-                int espaco = texto.indexOf(' ');
-                if (espaco > 0) {
-                    dispositivos.add(new RespostaBotDto.DispositivoDto("PARAGRAFO",
-                            texto.substring(0, espaco), texto.substring(espaco + 1)));
-                }
-            } else if (texto.matches("^[IVXLCDM]+\\s*-.*")) {
-                int hifen = texto.indexOf('-');
+            Matcher paragrafo = PARAGRAFO.matcher(texto);
+            Matcher inciso = INCISO.matcher(texto);
+            Matcher alinea = ALINEA.matcher(texto);
+
+            if (paragrafo.matches()) {
+                dispositivos.add(new RespostaBotDto.DispositivoDto("PARAGRAFO",
+                        ordinal(paragrafo.group(1)), paragrafo.group(2).trim()));
+            } else if (inciso.matches()) {
                 dispositivos.add(new RespostaBotDto.DispositivoDto("INCISO",
-                        texto.substring(0, hifen).trim(), texto.substring(hifen + 1).trim()));
-            } else if (texto.matches("^[a-z]\\)\\s*.*")) {
-                int parenteses = texto.indexOf(')');
+                        inciso.group(1).replaceAll("\\s+", ""), inciso.group(2).trim()));
+            } else if (alinea.matches()) {
                 dispositivos.add(new RespostaBotDto.DispositivoDto("ALINEA",
-                        texto.substring(0, parenteses + 1).trim(), texto.substring(parenteses + 1).trim()));
+                        alinea.group(1), alinea.group(2).trim()));
             } else {
                 if (!caput.isEmpty()) caput.append('\n');
-                caput.append(texto);
+                caput.append(ART_ORDINAL_O.matcher(texto).replaceFirst("$1º"));
             }
         }
 
@@ -141,5 +202,10 @@ public class DeterministicBotService {
                 dispositivos,
                 principal.situacao().verificada() ? principal.situacao().name() : "NAO_VERIFICADO",
                 principal.fonteUrl());
+    }
+
+    /** "§ 1o" -> "§ 1º" (o Planalto grava o ordinal com "o"). */
+    private static String ordinal(String rotulo) {
+        return rotulo.replaceAll("(?<=\\d)[o°]\\b", "º").trim();
     }
 }

@@ -368,10 +368,16 @@ public class LegislacaoRepository {
         return jdbc.queryForList("SELECT alias_normalizado FROM legislacao_norma_alias", String.class);
     }
 
-    /** Artigo e todos os seus descendentes (parágrafos, incisos, alíneas), na ordem do texto. */
+    /**
+     * Artigo e todos os seus descendentes (parágrafos, incisos, alíneas), na ordem do texto.
+     * Devolve também REVOGADO/VETADO (com a situação no trecho): quem decide se pode ser
+     * apresentado como vigente é o LegislacaoConsultaService.
+     */
     public List<TrechoNormativo> artigoComFilhos(UUID normaId, String chaveArtigo, int limite) {
         return jdbc.query(SELECT_TRECHO + """
-                 WHERE d.norma_id = ? AND (d.chave_logica = ? OR d.chave_logica LIKE ?)
+                 WHERE d.norma_id = ?
+                   AND n.indexar_no_tutor
+                   AND (d.chave_logica = ? OR d.chave_logica LIKE ?)
                  ORDER BY d.ordem
                  LIMIT ?
                 """, mapper(true, 1.0), normaId, chaveArtigo, chaveArtigo + "/%", limite);
@@ -379,14 +385,14 @@ public class LegislacaoRepository {
 
     /**
      * Busca textual com OR entre os lexemas da pergunta (a pergunta é linguagem natural; AND
-     * zeraria os resultados). Só normas indexadas no tutor e não revogadas; só dispositivos de
-     * conteúdo; rank normalizado (0 a 1).
+     * zeraria os resultados). Só normas indexadas no tutor. Inclui versões atuais VIGENTE,
+     * REVOGADO e VETADO (todas são fonte de pesquisa); vigentes vêm primeiro e a situação segue
+     * em cada trecho para o chamador marcar. Só dispositivos de conteúdo; rank normalizado (0 a 1).
      *
      * <p><b>Correção</b>: {@code unnest(to_tsvector(...))} não existe — {@code to_tsvector} devolve
      * {@code tsvector}, não array. Usar {@code tsvector_to_array()} antes do {@code unnest()}.
      */
-    public List<TrechoNormativo> buscaTextual(String pergunta, Long disciplinaId, UUID normaId, int limite,
-                                              double minimoRank) {
+    public List<TrechoNormativo> buscaTextual(String pergunta, UUID normaId, int limite, double minimoRank) {
         StringBuilder sql = new StringBuilder("""
                 WITH q AS (
                     SELECT to_tsquery('simple', string_agg(quote_literal(lexeme), ' | ')) AS tsq
@@ -401,7 +407,6 @@ public class LegislacaoRepository {
                   JOIN legislacao_documento_fonte f ON f.id = v.documento_fonte_id, q
                  WHERE v.atual
                    AND n.indexar_no_tutor
-                   AND n.situacao <> 'REVOGADA'
                    AND d.tipo IN ('ARTIGO', 'PARAGRAFO', 'INCISO', 'ALINEA')
                    AND v.busca @@ q.tsq
                    AND ts_rank_cd(v.busca, q.tsq, 32) >= ?
@@ -413,12 +418,7 @@ public class LegislacaoRepository {
             sql.append(" AND n.id = ?\n");
             args.add(normaId);
         }
-        if (disciplinaId != null) {
-            sql.append(" AND EXISTS (SELECT 1 FROM legislacao_norma_disciplina nd"
-                    + " WHERE nd.norma_id = n.id AND nd.disciplina_id = ?)\n");
-            args.add(disciplinaId);
-        }
-        sql.append(" ORDER BY relevancia DESC, d.ordem\n LIMIT ?");
+        sql.append(" ORDER BY (v.situacao = 'VIGENTE') DESC, relevancia DESC, d.ordem\n LIMIT ?");
         args.add(limite);
         return jdbc.query(sql.toString(), mapper(false, -1), args.toArray());
     }

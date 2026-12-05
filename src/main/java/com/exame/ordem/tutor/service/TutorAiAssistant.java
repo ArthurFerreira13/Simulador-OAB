@@ -1,4 +1,3 @@
-
 package com.exame.ordem.tutor.service;
 
 import dev.langchain4j.service.SystemMessage;
@@ -57,6 +56,9 @@ public interface TutorAiAssistant {
 
             6. As informações de vigência devem ser respeitadas. Se a fonte indicar
                situação não verificada, não afirme que o dispositivo está vigente.
+               Se a fonte indicar REVOGADO ou VETADO, informe que o dispositivo não
+               está em vigor; não o apresente como regra aplicável nem o use como
+               fundamento da resposta, exceto para explicar que foi revogado ou vetado.
 
             7. Não transforme uma fonte de busca textual em prova de que o trecho
                responde à pergunta. Avalie a pertinência material do conteúdo.

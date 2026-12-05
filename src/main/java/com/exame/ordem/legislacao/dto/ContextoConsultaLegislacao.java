@@ -3,17 +3,19 @@ package com.exame.ordem.legislacao.dto;
 import java.time.LocalDate;
 
 /**
+ * A legislação só recupera a lei pedida. Filtrar por disciplina não é responsabilidade deste módulo
+ * (leis não têm disciplina): fica com o Tutor e o módulo de Questões.
+ *
  * @param pergunta       texto do aluno (obrigatório, até 1000 caracteres)
  * @param dataReferencia {@code null} = versão atual publicada. Data passada ainda não é suportada
- *                       (a Fase A não tem vigência histórica verificada) e devolve "sem base".
+ *                       (as versões não têm vigência histórica) e devolve
+ *                       {@link MotivoFalha#HISTORICO_NAO_SUPORTADO}.
  * @param limite         de 1 a 20 trechos
- * @param disciplinaId   restringe às normas associadas à disciplina; {@code null} = todas
  */
 public record ContextoConsultaLegislacao(
         String pergunta,
         LocalDate dataReferencia,
-        int limite,
-        Long disciplinaId
+        int limite
 ) {
     public ContextoConsultaLegislacao {
         if (pergunta == null || pergunta.isBlank()) {
