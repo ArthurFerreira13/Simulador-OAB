@@ -10,7 +10,8 @@ import java.time.LocalDate;
  * @param dataReferencia {@code null} = versão atual publicada. Data passada ainda não é suportada
  *                       (as versões não têm vigência histórica) e devolve
  *                       {@link MotivoFalha#HISTORICO_NAO_SUPORTADO}.
- * @param limite         de 1 a 20 trechos
+ * @param limite         de 1 a 200 trechos (teto do total devolvido; a parte de busca textual tem teto próprio no
+ *                       serviço, para uma pergunta aberta não pedir centenas de trechos ao banco)
  */
 public record ContextoConsultaLegislacao(
         String pergunta,
@@ -24,8 +25,8 @@ public record ContextoConsultaLegislacao(
         if (pergunta.length() > 1000) {
             throw new IllegalArgumentException("pergunta excede 1000 caracteres");
         }
-        if (limite < 1 || limite > 20) {
-            throw new IllegalArgumentException("limite deve estar entre 1 e 20");
+        if (limite < 1 || limite > 200) {
+            throw new IllegalArgumentException("limite deve estar entre 1 e 200");
         }
     }
 }

@@ -45,7 +45,7 @@ app:
         window: 1h
 
   legislacao:
-    # ⬇️ ADICIONADO: bloco 'ingestao' que não existia no dev.
+    # Bloco 'ingestao' que não existia no dev.
     # Sem isso, o dev herda 'carga-ao-iniciar: false' do application.yaml e a carga nunca roda.
     ingestao:
       carga-ao-iniciar: ${LEGISLACAO_CARGA_AO_INICIAR:true}          # dispara carga ao subir
@@ -58,15 +58,32 @@ app:
       connect-timeout: ${LEGISLACAO_CONNECT_TIMEOUT:PT15S}
       request-timeout: ${LEGISLACAO_REQUEST_TIMEOUT:PT30S}
       reaper-intervalo: ${LEGISLACAO_REAPER_INTERVALO:PT5M}
-    # ⬆️ FIM DA ADIÇÃO
+
     consulta:
       min-rank: ${LEGISLACAO_CONSULTA_MIN_RANK:0.15}
+
+    # ⬇️ REESCRITO: mesmo desenho do application.yaml (Gemini + Ollama explícitos).
+    # Em dev o padrão é buscar no Ollama (local, sem custo); Gemini fica gerando em paralelo
+    # se a GEMINI_API_KEY estiver setada.
     embedding:
       habilitado: ${LEGISLACAO_EMBEDDING_HABILITADO:true}
       perfil: ${LEGISLACAO_EMBEDDING_PERFIL:OLLAMA}
       modelo: ${LEGISLACAO_EMBEDDING_MODEL:}
       lote: ${LEGISLACAO_EMBEDDING_LOTE:32}
       intervalo: ${LEGISLACAO_EMBEDDING_INTERVALO:PT1M}
+
+      gemini:
+        habilitado: ${LEGISLACAO_EMBEDDING_GEMINI_HABILITADO:true}
+        api-key: ${GEMINI_API_KEY:}
+        modelo: ${LEGISLACAO_EMBEDDING_GEMINI_MODEL:gemini-embedding-001}
+        max-concurrency: ${LEGISLACAO_EMBEDDING_GEMINI_MAX_CONCURRENCY:8}
+
+      ollama:
+        habilitado: ${LEGISLACAO_EMBEDDING_OLLAMA_HABILITADO:true}
+        url: ${OLLAMA_URL:http://localhost:11434}
+        modelo: ${LEGISLACAO_EMBEDDING_OLLAMA_MODEL:nomic-embed-text}
+        max-concurrency: ${LEGISLACAO_EMBEDDING_OLLAMA_MAX_CONCURRENCY:1}
+    # ⬆️ FIM DA REESCRITA
 
   tutor:
     freellmapi:

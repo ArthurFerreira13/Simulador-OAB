@@ -99,21 +99,50 @@ app:
       # Disparo automático da carga ao subir (use só quando for carregar; a carga roda em segundo plano).
       carga-ao-iniciar: ${LEGISLACAO_CARGA_AO_INICIAR:false}
       carga-gerar-embeddings: ${LEGISLACAO_CARGA_EMBEDDINGS:false}
-      # ⬇️ ADICIONADO: propriedades que estavam faltando (usavam padrão do record)
+      # Propriedades que estavam faltando (usavam padrão do record)
       diretorio-cache: ${LEGISLACAO_DIRETORIO_CACHE:data/cache-legislacao}
       job-timeout: ${LEGISLACAO_JOB_TIMEOUT:PT15M}
       connect-timeout: ${LEGISLACAO_CONNECT_TIMEOUT:PT15S}
       request-timeout: ${LEGISLACAO_REQUEST_TIMEOUT:PT30S}
       reaper-intervalo: ${LEGISLACAO_REAPER_INTERVALO:PT5M}
-      # ⬆️ FIM DA ADIÇÃO
+
     consulta:
       min-rank: ${LEGISLACAO_CONSULTA_MIN_RANK:0.15}
+
+    # ⬇️ REESCRITO: Gemini e Ollama explícitos (V26 tem as duas tabelas; o padrão do
+    #    tutor é indexadores independentes, seguimos o mesmo desenho aqui).
     embedding:
       habilitado: ${LEGISLACAO_EMBEDDING_HABILITADO:true}
+      # Provedor consultado na BUSCA semântica. "OLLAMA" (local) ou "GEMINI" (nuvem).
+      # As duas tabelas coexistem (legislacao_embedding_gemini / legislacao_embedding_ollama);
+      # o perfil só escolhe qual é consultada — não desliga a geração do outro.
       perfil: ${LEGISLACAO_EMBEDDING_PERFIL:OLLAMA}
+      # Modelo do perfil ativo. Vazio = usa o padrão do provedor
+      # (nomic-embed-text p/ Ollama, gemini-embedding-001 p/ Gemini).
+      # Mantido para compatibilidade; prefira LEGISLACAO_EMBEDDING_<PROVEDOR>_MODEL abaixo.
       modelo: ${LEGISLACAO_EMBEDDING_MODEL:}
       lote: ${LEGISLACAO_EMBEDDING_LOTE:32}
+      # Varredura de pendências: a cada intervalo, busca versões ativas sem embedding e gera.
       intervalo: ${LEGISLACAO_EMBEDDING_INTERVALO:PT1M}
+
+      # --- Gemini (gemini-embedding-001, 768d) ---
+      gemini:
+        # habilitado controla se a VARREDURA gera embeddings na tabela legislacao_embedding_gemini.
+        habilitado: ${LEGISLACAO_EMBEDDING_GEMINI_HABILITADO:true}
+        api-key: ${GEMINI_API_KEY:}
+        modelo: ${LEGISLACAO_EMBEDDING_GEMINI_MODEL:gemini-embedding-001}
+        # Concorrência contra a API do Gemini (respeite a cota; o tutor usa 8).
+        max-concurrency: ${LEGISLACAO_EMBEDDING_GEMINI_MAX_CONCURRENCY:8}
+
+      # --- Ollama (nomic-embed-text, 768d) ---
+      ollama:
+        # habilitado controla se a VARREDURA gera embeddings na tabela legislacao_embedding_ollama.
+        habilitado: ${LEGISLACAO_EMBEDDING_OLLAMA_HABILITADO:true}
+        url: ${OLLAMA_URL:http://localhost:11434}
+        modelo: ${LEGISLACAO_EMBEDDING_OLLAMA_MODEL:nomic-embed-text}
+        # Ollama local: manter em 1 para não saturar o processo de embedding.
+        max-concurrency: ${LEGISLACAO_EMBEDDING_OLLAMA_MAX_CONCURRENCY:1}
+    # ⬆️ FIM DA REESCRITA
 
   tutor:
     cascata:

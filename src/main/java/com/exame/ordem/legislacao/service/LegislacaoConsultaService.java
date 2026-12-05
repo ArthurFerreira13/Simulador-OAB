@@ -49,7 +49,10 @@ import java.util.regex.Pattern;
 class LegislacaoConsultaService implements LegislacaoConsulta {
 
     private static final int MAX_ARTIGOS_POR_PERGUNTA = 3;
-    private static final int MAX_TRECHOS_POR_ARTIGO = 40;
+    /** Cabe o maior artigo com todos os filhos (CF art. 5º tem mais de 100 dispositivos). */
+    private static final int MAX_TRECHOS_POR_ARTIGO = 200;
+    /** Teto da parte de busca textual, independente do limite pedido: pergunta aberta não traz centenas de trechos. */
+    private static final int MAX_TRECHOS_TEXTUAIS = 20;
     private static final int MAX_NAO_VIGENTES_NO_AVISO = 5;
     private static final char MASCARA = '#';
 
@@ -99,7 +102,12 @@ class LegislacaoConsultaService implements LegislacaoConsulta {
         boolean truncou = false;
 
         for (ParArtigoNorma par : pares) {
-            List<TrechoNormativo> achados = repo.artigoComFilhos(par.normaId(), par.chave(), MAX_TRECHOS_POR_ARTIGO);
+            // Pede um a mais que o teto: só assim dá para saber que o artigo tem mais dispositivos do que cabe.
+            List<TrechoNormativo> achados = repo.artigoComFilhos(par.normaId(), par.chave(), MAX_TRECHOS_POR_ARTIGO + 1);
+            if (achados.size() > MAX_TRECHOS_POR_ARTIGO) {
+                truncou = true;
+                achados = achados.subList(0, MAX_TRECHOS_POR_ARTIGO);
+            }
             if (achados.isEmpty()) {
                 artigosSemTexto.add(rotuloArtigo(par.chave()));
                 continue;
@@ -131,7 +139,7 @@ class LegislacaoConsultaService implements LegislacaoConsulta {
                     juntar(aviso(contexto, true, truncou, true), avisoArtigos));
         }
 
-        int restantes = c.limite() - escolhidos.size();
+        int restantes = Math.min(c.limite() - escolhidos.size(), MAX_TRECHOS_TEXTUAIS);
         if (restantes > 0) {
             // Com uma única norma na pergunta a busca textual fica dentro dela; com várias (ou nenhuma), em todas.
             UUID normaDaBusca = normas.size() == 1 ? normas.get(0).id() : null;

@@ -41,8 +41,11 @@ public class DeterministicBotService {
 
     private static final Logger log = LoggerFactory.getLogger(DeterministicBotService.class);
 
-    /** Máximo aceito por {@link ContextoConsultaLegislacao} (1 a 20). */
-    private static final int LIMITE_TRECHOS = 20;
+    /**
+     * Máximo aceito por {@link ContextoConsultaLegislacao} (1 a 200). O BOT não gasta LLM, então pede
+     * o artigo inteiro; só acima disso o resultado é tratado como truncado e vai ao LLM.
+     */
+    private static final int LIMITE_TRECHOS = 200;
 
     // DOTALL: o texto vindo do Planalto pode ter quebra de linha no meio do dispositivo.
     /** "§ 1º texto", "§ 2º-A texto", "Parágrafo único. texto". Grupo 1 = rótulo, grupo 2 = texto. */
@@ -90,27 +93,27 @@ public class DeterministicBotService {
             if (exatos.isEmpty()) {
                 log.debug("BOT sem resolução exata de referência. Encaminhando ao LLM com {} fonte(s).",
                         resultado.trechos().size());
-                return ResultadoBot.naoResolvidoComFontes(resultado.trechos());
+                return ResultadoBot.naoResolvidoComFontes(resultado.trechos(), resultado.aviso());
             }
 
             if (foiTruncado(exatos, resultado.aviso())) {
                 log.debug("BOT: artigo truncado pelo limite de trechos. Encaminhando ao LLM com as fontes.");
-                return ResultadoBot.naoResolvidoComFontes(resultado.trechos());
+                return ResultadoBot.naoResolvidoComFontes(resultado.trechos(), resultado.aviso());
             }
 
             if (citouArtigoSemTexto(resultado.aviso())) {
                 log.debug("BOT: artigo citado sem texto na base. Encaminhando ao LLM com as fontes.");
-                return ResultadoBot.naoResolvidoComFontes(resultado.trechos());
+                return ResultadoBot.naoResolvidoComFontes(resultado.trechos(), resultado.aviso());
             }
 
             if (exatos.stream().anyMatch(DeterministicBotService::naoVigente)) {
                 log.debug("BOT: trecho exato não vigente (revogado/vetado). Encaminhando ao LLM com as fontes.");
-                return ResultadoBot.naoResolvidoComFontes(resultado.trechos());
+                return ResultadoBot.naoResolvidoComFontes(resultado.trechos(), resultado.aviso());
             }
 
             if (citaMaisDeUmArtigo(exatos)) {
                 log.debug("BOT: mais de um artigo citado. Encaminhando ao LLM com as fontes.");
-                return ResultadoBot.naoResolvidoComFontes(resultado.trechos());
+                return ResultadoBot.naoResolvidoComFontes(resultado.trechos(), resultado.aviso());
             }
 
             RespostaBotDto resposta = montarRespostaEstruturada(exatos);
@@ -132,8 +135,10 @@ public class DeterministicBotService {
                 && (motivo == MotivoFalha.SOMENTE_NAO_VIGENTES || motivo == MotivoFalha.EVIDENCIA_FRACA);
         log.debug("BOT sem base suficiente ({}). Encaminhando ao LLM{}.", motivo,
                 contextoUtil ? " com " + resultado.trechos().size() + " trecho(s) de contexto" : "");
-        return contextoUtil ? ResultadoBot.naoResolvidoComFontes(resultado.trechos())
-                : ResultadoBot.naoResolvido();
+        // Sem contexto útil os trechos não seguem, mas o aviso sim: é ele que informa ao LLM, por
+        // exemplo, que o artigo citado não tem texto na base e não deve ser descrito de memória.
+        return ResultadoBot.naoResolvidoComFontes(contextoUtil ? resultado.trechos() : List.of(),
+                resultado.aviso());
     }
 
     /** Situação verificada e diferente de VIGENTE. UNKNOWN não entra: segue como "NAO_VERIFICADO". */

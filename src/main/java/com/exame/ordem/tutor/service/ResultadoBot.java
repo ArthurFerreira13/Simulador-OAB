@@ -9,10 +9,17 @@ public record ResultadoBot(
         Status status,
         RespostaBotDto respostaEstruturada, // <--- Mudou aqui
         List<TrechoNormativo> fontes,
-        double confianca
+        double confianca,
+        String avisoLegislacao // ResultadoLegislacao#aviso(): segue ao prompt do LLM (pode ser null)
 ) {
     public enum Status {
         RESOLVIDO, NAO_RESOLVIDO, AMBIGUO
+    }
+
+    /** Sem aviso da consulta. */
+    public ResultadoBot(Status status, RespostaBotDto respostaEstruturada,
+                        List<TrechoNormativo> fontes, double confianca) {
+        this(status, respostaEstruturada, fontes, confianca, null);
     }
 
     public static ResultadoBot naoResolvido() {
@@ -24,7 +31,12 @@ public record ResultadoBot(
      * (busca textual, artigo truncado, mais de um artigo citado).
      */
     public static ResultadoBot naoResolvidoComFontes(List<TrechoNormativo> fontes) {
+        return naoResolvidoComFontes(fontes, null);
+    }
+
+    /** Como acima, levando o aviso da consulta (recorte, artigo sem texto, não vigentes) ao LLM. */
+    public static ResultadoBot naoResolvidoComFontes(List<TrechoNormativo> fontes, String avisoLegislacao) {
         return new ResultadoBot(Status.NAO_RESOLVIDO, null,
-                fontes == null ? List.of() : List.copyOf(fontes), 0.0);
+                fontes == null ? List.of() : List.copyOf(fontes), 0.0, avisoLegislacao);
     }
 }
