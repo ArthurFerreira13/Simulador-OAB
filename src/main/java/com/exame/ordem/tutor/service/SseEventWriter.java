@@ -19,6 +19,7 @@ public class SseEventWriter {
         this.objectMapper = objectMapper;
     }
 
+    // ---------- meta ----------
     public void enviarMeta(SseEmitter emitter, List<FonteRag> fontes) {
         var itens = fontes.stream()
                 .map(f -> new FonteMetaItem(
@@ -29,13 +30,40 @@ public class SseEventWriter {
                 ))
                 .toList();
 
-        var payload = new MetaPayload(itens.isEmpty(), itens.size(), itens);
+        enviar(emitter, "meta",
+                new MetaPayload(itens.isEmpty(), itens.size(), itens));
+    }
 
+    // ---------- delta (token do LLM ou trecho cacheado) ----------
+    public void enviarDelta(SseEmitter emitter, String texto) {
+        enviar(emitter, "delta", new DeltaPayload(texto));
+    }
+
+    // ---------- resposta (bloco oficial, bot determinístico, avisos) ----------
+    public void enviarResposta(SseEmitter emitter, String markdown) {
+        enviar(emitter, "resposta", new RespostaPayload(markdown));
+    }
+
+    // ---------- error ----------
+    public void enviarError(SseEmitter emitter, String mensagem) {
+        enviar(emitter, "error", new ErrorPayload(mensagem));
+    }
+
+    // ---------- completed ----------
+    public void enviarCompleted(SseEmitter emitter) {
+        enviar(emitter, "completed", new CompletedPayload());
+    }
+
+    // ---------- núcleo ----------
+    private void enviar(SseEmitter emitter, String evento, Object payload) {
         try {
             String json = objectMapper.writeValueAsString(payload);
-            emitter.send(SseEmitter.event().name("meta").data(json));
+            emitter.send(SseEmitter.event().name(evento).data(json));
         } catch (Exception e) {
-            log.debug("Cliente desconectou antes do evento meta: {}", e.getMessage());
+            // Jackson 3: JacksonException é unchecked; o catch largo
+            // também cobre IOException do emitter (cliente desconectado).
+            log.debug("Falha ao enviar evento {} (cliente desconectado?): {}",
+                    evento, e.getMessage());
         }
     }
 
@@ -43,7 +71,12 @@ public class SseEventWriter {
         return letra != null && letra.matches("[A-Za-z]") ? letra : null;
     }
 
+    // ---------- payloads ----------
     private record MetaPayload(boolean semFonte, int quantidade, List<FonteMetaItem> fontes) {}
-
     private record FonteMetaItem(Long alternativaId, Integer questaoId, String letra, String origem) {}
+
+    private record DeltaPayload(String texto) {}
+    private record RespostaPayload(String markdown) {}
+    private record ErrorPayload(String mensagem) {}
+    private record CompletedPayload() {}
 }
